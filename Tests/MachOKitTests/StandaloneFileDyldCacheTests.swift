@@ -96,7 +96,7 @@ final class StandaloneFileDyldCacheTests: XCTestCase {
         var images = hostCache.machOFiles().makeIterator()
         let image = try XCTUnwrap(images.next())
         let reopened = try MachOFile(
-            url: image.url,
+            url: try XCTUnwrap(image.url),
             imagePath: image.imagePath,
             headerStartOffsetInCache: image.headerStartOffsetInCache
         )

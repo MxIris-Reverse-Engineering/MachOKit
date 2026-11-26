@@ -31,7 +31,7 @@ final class FileBytesTests: XCTestCase {
         let cache = try XCTUnwrap(FullDyldCache.host)
         let images = Array(cache.machOFiles())
         let imagesOfOneFile = try XCTUnwrap(
-            Dictionary(grouping: images, by: \.url.path).values.first { $0.count >= 2 }
+            Dictionary(grouping: images, by: \.url).values.first { $0.count >= 2 }
         )
         let firstImage = imagesOfOneFile[0]
         let secondImage = imagesOfOneFile[1]
