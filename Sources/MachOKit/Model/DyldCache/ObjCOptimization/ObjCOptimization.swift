@@ -103,9 +103,9 @@ extension ObjCOptimization {
             return nil
         }
         let offset: UInt64 = numericCast(layout.headerInfoRWCacheOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -123,9 +123,9 @@ extension ObjCOptimization {
             return nil
         }
         let offset: UInt64 = numericCast(layout.headerInfoRWCacheOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -225,9 +225,9 @@ extension ObjCOptimization {
             return nil
         }
         let offset: UInt64 = numericCast(layout.headerInfoROCacheOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -242,9 +242,9 @@ extension ObjCOptimization {
         in cache: Cache
     ) -> ObjCHeaderOptimizationRO32? {
         let offset: UInt64 = numericCast(layout.headerInfoROCacheOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
