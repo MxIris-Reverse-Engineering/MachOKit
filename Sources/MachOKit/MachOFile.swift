@@ -807,7 +807,9 @@ extension MachOFile {
             return nil
         }
 
-        let maxFileOffsetToCheck = text.fileOffset + linkedit.virtualMemoryAddress - text.virtualMemoryAddress
+        let maxFileOffsetToCheck = text.fileOffset &+ Int(
+            truncatingIfNeeded: linkedit.unsignedVirtualMemoryAddress &- text.unsignedVirtualMemoryAddress
+        )
         let isWithinFileRange: Bool = fileHandle.size >= maxFileOffsetToCheck
 
         // 1) text.vmaddr < linkedit.vmaddr
@@ -823,7 +825,7 @@ extension MachOFile {
             let offset = offset - numericCast(linkedit.fileOffset)
             guard let fullCache = self.fullCache,
                   let fileOffset = fullCache.fileOffset(
-                    of: numericCast(linkedit.virtualMemoryAddress + offset)
+                    of: linkedit.unsignedVirtualMemoryAddress &+ UInt64(bitPattern: Int64(offset))
                   ),
                   let segment = fullCache.fileSegment(
                     forFileOffset: fileOffset
@@ -984,10 +986,10 @@ extension MachOFile {
         in segments: Segments
     ) -> UInt64? where Segments.Element: SegmentCommandProtocol {
         for segment in segments {
-            let segmentVMAddr = UInt64(segment.virtualMemoryAddress)
+            let segmentVMAddr = segment.unsignedVirtualMemoryAddress
             if segmentVMAddr <= vmaddr,
-               vmaddr < segmentVMAddr + UInt64(segment.virtualMemorySize) {
-                return vmaddr + UInt64(segment.fileOffset) - segmentVMAddr
+               vmaddr - segmentVMAddr < segment.unsignedVirtualMemorySize {
+                return vmaddr - segmentVMAddr + UInt64(segment.fileOffset)
             }
             if vmaddr < segmentVMAddr,
                segment.segmentName == SEG_TEXT {

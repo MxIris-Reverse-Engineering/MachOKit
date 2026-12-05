@@ -163,7 +163,7 @@ extension DyldChainedFixupPointer {
             }
             let segment = segments[numericCast(targetSegIndex)]
             guard let segmentOffset = Self.runtimeOffset(
-                of: numericCast(segment.virtualMemoryAddress),
+                of: segment.unsignedVirtualMemoryAddress,
                 preferedLoadAddress: preferedLoadAddress
             ) else {
                 return nil
