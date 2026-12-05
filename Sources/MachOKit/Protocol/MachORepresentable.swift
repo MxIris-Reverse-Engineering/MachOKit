@@ -848,7 +848,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                         continue
                     }
                     let pointerSize = is64Bit ? 8 : 4
-                    let address = section.address + pointerSize * i
+                    let address = section.unsignedAddress &+ UInt64(pointerSize * i)
                     result.append(
                         .init(
                             type: .pointer,
@@ -872,7 +872,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                           0 <= index && index < symbols.count else {
                         continue
                     }
-                    let address = section.address + 5 * i
+                    let address = section.unsignedAddress &+ UInt64(5 * i)
                     result.append(
                         .init(
                             type: .pointer,
@@ -897,13 +897,13 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
             return nil
         }
         // https://github.com/apple-oss-distributions/ld64/blob/59a99ab60399c5e6c49e6945a9e1049c42b71135/src/other/dyldinfo.cpp#L2199
-        let extRelocBase = if header.cpuType == .x86_64 {
+        let extRelocBase: UInt64 = if header.cpuType == .x86_64 {
             if header.fileType == .kextBundle {
-                text.virtualMemoryAddress
+                text.unsignedVirtualMemoryAddress
             } else {
                 segments.first(
                     where: { $0.initialProtection.contains(.write) }
-                )!.virtualMemoryAddress
+                )!.unsignedVirtualMemoryAddress
             }
         } else { 0 }
 
@@ -922,7 +922,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                       let type = info.type(for: cpu) else {
                     continue
                 }
-                let address: UInt64 = numericCast(info.r_address) + numericCast(extRelocBase)
+                let address: UInt64 = UInt64(bitPattern: Int64(info.r_address)) &+ extRelocBase
                 var addend: Int64 = addendLoader(address)
                 let symbol = symbols[AnyIndex(symbolIndex)]
                 if info.layout.r_type == 0 /* GENERIC_RELOC_VANILLA (pointer)*/ {
@@ -959,7 +959,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                         continue
                     }
                     let pointerSize = is64Bit ? 8 : 4
-                    let address = section.address + pointerSize * i
+                    let address = section.unsignedAddress &+ UInt64(pointerSize * i)
                     result.append(
                         .init(
                             type: .pointer,
