@@ -783,14 +783,16 @@ final class SectionChainedFixupsTests: XCTestCase {
         XCTAssertNil(try MachOFile(url: zerofillURL).dyldChainedFixups)
         try withMachOImage(from: zerofillData) { XCTAssertNil($0.dyldChainedFixups) }
 
-        // 4. Section offset/address overlapping the Mach-O header (offset 0)
-        var headerOverlapConfiguration = SectionFixtureConfiguration()
-        headerOverlapConfiguration.sectionOffsetOverride = 0
-        headerOverlapConfiguration.sectionAddressOverride = Self.textVirtualMemoryAddress
-        let headerOverlapData = Self.make64BitFixture(configuration: headerOverlapConfiguration)
-        let headerOverlapURL = try writeTemporaryFixture(headerOverlapData, prefix: "SectionChainedFixupsHeaderOverlap")
-        XCTAssertNil(try MachOFile(url: headerOverlapURL).dyldChainedFixups)
-        try withMachOImage(from: headerOverlapData) { XCTAssertNil($0.dyldChainedFixups) }
+        // 4. Section offset/address overlapping the Mach-O header (offset 0) or load commands
+        for overlapOffset in [UInt32(0), UInt32(MemoryLayout<mach_header_64>.size)] {
+            var headerOverlapConfiguration = SectionFixtureConfiguration()
+            headerOverlapConfiguration.sectionOffsetOverride = overlapOffset
+            headerOverlapConfiguration.sectionAddressOverride = Self.textVirtualMemoryAddress + UInt64(overlapOffset)
+            let headerOverlapData = Self.make64BitFixture(configuration: headerOverlapConfiguration)
+            let headerOverlapURL = try writeTemporaryFixture(headerOverlapData, prefix: "SectionChainedFixupsHeaderOverlap")
+            XCTAssertNil(try MachOFile(url: headerOverlapURL).dyldChainedFixups)
+            try withMachOImage(from: headerOverlapData) { XCTAssertNil($0.dyldChainedFixups) }
+        }
 
         // 5. Section extending beyond __TEXT segment bounds
         var pastSegmentConfiguration = SectionFixtureConfiguration()

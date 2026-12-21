@@ -721,7 +721,8 @@ extension MachOImage {
             return nil
         }
         let offsetInSegment = sectionAddress - textSegment.unsignedVirtualMemoryAddress
-        guard offsetInSegment >= UInt64(headerSize),
+        let minimumSectionOffset = UInt64(headerSize) + UInt64(header.layout.sizeofcmds)
+        guard offsetInSegment >= minimumSectionOffset,
               let offsetInSegmentAddress = UInt(exactly: offsetInSegment),
               let byteCountAddress = UInt(exactly: byteCount) else {
             return nil

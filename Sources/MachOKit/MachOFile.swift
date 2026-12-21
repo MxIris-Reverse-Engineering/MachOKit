@@ -631,8 +631,9 @@ extension MachOFile {
     ) -> DyldChainedFixups? {
         let sectionOffset = section.unsignedOffset
         let sectionSize = section.unsignedSize
+        let minimumSectionOffset = UInt64(headerSize) + UInt64(header.layout.sizeofcmds)
         guard !Self._isZerofillSection(section),
-              sectionOffset >= UInt64(headerSize),
+              sectionOffset >= minimumSectionOffset,
               sectionSize >= UInt64(DyldChainedFixupsHeader.layoutSize),
               let byteCount = Int(exactly: sectionSize),
               let sectionFileOffset = Int(exactly: sectionOffset) else {
