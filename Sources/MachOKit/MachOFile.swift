@@ -1000,25 +1000,16 @@ extension MachOFile {
             return fileset.resolveBind(at: offset)
         }
         guard let chainedFixup = dyldChainedFixups,
-              let startsInImage = chainedFixup.startsInImage else {
+              let pointer = chainedFixup.pointer(for: offset, in: self),
+              pointer.fixupInfo.bind != nil,
+              let (ordinal, addend) = pointer.bindOrdinalAndAddend(for: self) else {
             return nil
         }
-        let startsInSegments = chainedFixup.startsInSegments(
-            of: startsInImage
-        )
-
-        for segment in startsInSegments {
-            let pointers = chainedFixup.pointers(of: segment, in: self)
-            guard let pointer = pointers.first(where: {
-                $0.offset == offset
-            }) else { continue }
-            guard pointer.fixupInfo.bind != nil,
-                  let (ordinal, addend) = pointer.bindOrdinalAndAddend(for: self) else {
-                return nil
-            }
-            return (chainedFixup.imports[ordinal], addend)
+        let imports = chainedFixup.imports
+        guard imports.indices.contains(ordinal) else {
+            return nil
         }
-        return nil
+        return (imports[ordinal], addend)
     }
 }
 

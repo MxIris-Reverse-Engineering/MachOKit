@@ -594,6 +594,152 @@ final class FilesetMachOTests: XCTestCase {
         XCTAssertEqual(file.stripPointerTags(of: signedWithFFFFTop16), textAddress)
     }
 
+    func testChainedFixupsAfterZeroFillBSSTailUseSegmentFileOffsetNotVMOffset() throws {
+        // Mirrors standalone arm64e kernels (e.g. kernel.release.t6000) where __DATA carries a
+        // zero-fill BSS tail (vmsize > filesize), shifting subsequent __BOOTDATA's VM segment_offset
+        // ahead of its on-disk fileoff.
+        let textAddress: UInt64 = 0xFFFF_FE00_0700_4000
+        let dataAddress: UInt64 = textAddress + 0x4000
+        let dataFileOffset: UInt64 = 0x4000
+        let dataFileSize: UInt64 = 0x4000
+        let dataVirtualMemorySize: UInt64 = 0x10000 // 0xC000-byte zero-fill BSS tail!
+        let bootDataAddress: UInt64 = dataAddress + dataVirtualMemorySize // textAddress + 0x14000
+        let bootDataVMOffset: UInt64 = bootDataAddress - textAddress      // 0x14000 (segment_offset!)
+        let bootDataFileOffset: UInt64 = 0x8000                           // differs from 0x14000 by 0xC000!
+        let bootDataFileSize: UInt64 = 0x4000
+        let decoySegmentAddress: UInt64 = bootDataAddress + 0x4000
+        let decoyFileOffset: UInt64 = 0xC000
+        let decoyFileSize: UInt64 = 0xC000                                // spans file offset 0x14000!
+        let linkEditAddress: UInt64 = decoySegmentAddress + decoyFileSize
+        let linkEditFileOffset: UInt64 = 0x18000
+        let linkEditFileSize: UInt64 = 0x2000
+
+        var bytes = [UInt8](repeating: 0, count: Int(linkEditFileOffset + linkEditFileSize))
+        func write<Value: FixedWidthInteger>(_ value: Value, at offset: Int) {
+            withUnsafeBytes(of: value.littleEndian) { source in
+                for (index, byte) in source.enumerated() {
+                    bytes[offset + index] = byte
+                }
+            }
+        }
+        func writeString(_ string: String, at offset: Int) {
+            for (index, byte) in string.utf8.enumerated() {
+                bytes[offset + index] = byte
+            }
+        }
+        func writeSegment64(
+            named name: String,
+            at offset: Int,
+            virtualMemoryAddress: UInt64,
+            virtualMemorySize: UInt64,
+            fileOffset: UInt64,
+            fileSize: UInt64,
+            protection: Int32
+        ) {
+            write(UInt32(0x19), at: offset)
+            write(UInt32(72), at: offset + 4)
+            writeString(name, at: offset + 8)
+            write(virtualMemoryAddress, at: offset + 24)
+            write(virtualMemorySize, at: offset + 32)
+            write(fileOffset, at: offset + 40)
+            write(fileSize, at: offset + 48)
+            write(protection, at: offset + 56)
+            write(protection, at: offset + 60)
+        }
+
+        // Write real chained pointers into __BOOTDATA at file offsets 0x8010 (rebase) and 0x8018 (bind).
+        // Format 7 = DYLD_CHAINED_PTR_ARM64E_KERNEL (stride 4).
+        let expectedRuntimeOffset: UInt64 = 0x14048
+        let rebaseWord: UInt64 = (UInt64(2) << 51) | expectedRuntimeOffset // next = 2 (+8 bytes -> 0x8018)
+        let bindWord: UInt64 = (UInt64(1) << 62) | UInt64(0)               // bind ordinal 0, next = 0
+        write(rebaseWord, at: Int(bootDataFileOffset + 0x10))
+        write(bindWord, at: Int(bootDataFileOffset + 0x18))
+
+        // Write decoy non-zero garbage at file offset 0x14010 (equal to bootDataVMOffset + 0x10)
+        // so reading at segment_offset instead of fileoff would decode bogus values.
+        write(UInt64(0xDEAD_BEEF_CAFE_0001), at: Int(bootDataVMOffset + 0x10))
+
+        let fixupsOffset = Int(linkEditFileOffset)
+        let importSymbolName = "_external_kernel_symbol"
+        write(UInt32(0), at: fixupsOffset + 0)    // fixups_version
+        write(UInt32(32), at: fixupsOffset + 4)   // starts_offset
+        write(UInt32(128), at: fixupsOffset + 8)  // imports_offset
+        write(UInt32(160), at: fixupsOffset + 12) // symbols_offset
+        write(UInt32(1), at: fixupsOffset + 16)   // imports_count
+        write(UInt32(1), at: fixupsOffset + 20)   // DYLD_CHAINED_IMPORT
+        write(UInt32(0), at: fixupsOffset + 24)   // symbols_format
+
+        // Segments: 0=__TEXT, 1=__DATA (BSS tail), 2=__BOOTDATA (has fixups), 3=__CTF (decoy), 4=__LINKEDIT
+        let startsInImageOffset = fixupsOffset + 32
+        write(UInt32(5), at: startsInImageOffset + 0)
+        write(UInt32(0), at: startsInImageOffset + 4)
+        write(UInt32(0), at: startsInImageOffset + 8)
+        write(UInt32(24), at: startsInImageOffset + 12) // seg[2] = __BOOTDATA
+        write(UInt32(0), at: startsInImageOffset + 16)
+        write(UInt32(0), at: startsInImageOffset + 20)
+
+        let segmentStartsOffset = startsInImageOffset + 24
+        write(UInt32(24), at: segmentStartsOffset + 0)
+        write(UInt16(0x4000), at: segmentStartsOffset + 4)
+        write(UInt16(7), at: segmentStartsOffset + 6)        // DYLD_CHAINED_PTR_ARM64E_KERNEL
+        write(bootDataVMOffset, at: segmentStartsOffset + 8) // VM offset 0x14000 != fileoff 0x8000!
+        write(UInt32(0), at: segmentStartsOffset + 16)
+        write(UInt16(1), at: segmentStartsOffset + 20)
+        write(UInt16(0x10), at: segmentStartsOffset + 22)
+
+        write((UInt32(1) << 9) | UInt32(1), at: fixupsOffset + 128) // ordinal 0: name_offset = 1, lib_ordinal = 1
+        writeString(importSymbolName, at: fixupsOffset + 161)
+
+        var cursor = 32
+        writeSegment64(named: "__TEXT", at: cursor, virtualMemoryAddress: textAddress, virtualMemorySize: 0x4000, fileOffset: 0, fileSize: 0x4000, protection: 5)
+        cursor += 72
+        writeSegment64(named: "__DATA", at: cursor, virtualMemoryAddress: dataAddress, virtualMemorySize: dataVirtualMemorySize, fileOffset: dataFileOffset, fileSize: dataFileSize, protection: 3)
+        cursor += 72
+        writeSegment64(named: "__BOOTDATA", at: cursor, virtualMemoryAddress: bootDataAddress, virtualMemorySize: bootDataFileSize, fileOffset: bootDataFileOffset, fileSize: bootDataFileSize, protection: 3)
+        cursor += 72
+        writeSegment64(named: "__CTF", at: cursor, virtualMemoryAddress: decoySegmentAddress, virtualMemorySize: decoyFileSize, fileOffset: decoyFileOffset, fileSize: decoyFileSize, protection: 1)
+        cursor += 72
+        writeSegment64(named: "__LINKEDIT", at: cursor, virtualMemoryAddress: linkEditAddress, virtualMemorySize: linkEditFileSize, fileOffset: linkEditFileOffset, fileSize: linkEditFileSize, protection: 1)
+        cursor += 72
+        write(UInt32(0x8000_0034), at: cursor)
+        write(UInt32(16), at: cursor + 4)
+        write(UInt32(fixupsOffset), at: cursor + 8)
+        write(UInt32(256), at: cursor + 12)
+        cursor += 16
+
+        write(UInt32(0xFEED_FACF), at: 0)
+        write(UInt32(0x0100_000C), at: 4)
+        write(UInt32(0xC000_0002), at: 8)
+        write(UInt32(0x2), at: 12) // MH_EXECUTE
+        write(UInt32(6), at: 16)
+        write(UInt32(cursor - 32), at: 20)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ChainedFixupsAfterBSSTailTests-\(UUID().uuidString)")
+        try Data(bytes).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+
+        let file = try MachOFile(url: url)
+        let fixups = try XCTUnwrap(file.dyldChainedFixups)
+        let startsInImage = try XCTUnwrap(fixups.startsInImage)
+        let bootDataStarts = try XCTUnwrap(fixups.startsInSegments(of: startsInImage).first { $0.page_count > 0 })
+
+        let fullWalk = fixups.pointers(of: bootDataStarts, in: file)
+        XCTAssertEqual(fullWalk.map(\.offset), [Int(bootDataFileOffset + 0x10), Int(bootDataFileOffset + 0x18)])
+        XCTAssertEqual(fullWalk[0].rebaseTargetRuntimeOffset(for: file), expectedRuntimeOffset)
+
+        let rangedWalk = fixups.pointers(inFileRange: bootDataFileOffset ..< (bootDataFileOffset + bootDataFileSize), in: file)
+        XCTAssertEqual(rangedWalk.map(\.offset), [Int(bootDataFileOffset + 0x10), Int(bootDataFileOffset + 0x18)])
+
+        XCTAssertEqual(file.resolveRebase(at: bootDataFileOffset + 0x10), expectedRuntimeOffset)
+        let resolvedBind = try XCTUnwrap(file.resolveBind(at: bootDataFileOffset + 0x18))
+        XCTAssertEqual(fixups.symbolName(for: resolvedBind.0.info.nameOffset), importSymbolName)
+
+        // The VM offset (0x14010) sits inside __CTF on disk and must NOT match __BOOTDATA's fixups.
+        XCTAssertNil(fixups.pointer(for: bootDataVMOffset + 0x10, in: file))
+        XCTAssertNil(file.resolveRebase(at: bootDataVMOffset + 0x10))
+    }
+
     func testExternalDecompressedFilesetIfConfigured() throws {
         guard let path = ProcessInfo.processInfo.environment["MACHOKIT_TEST_FILESET_PATH"], !path.isEmpty else {
             throw XCTSkip("Set MACHOKIT_TEST_FILESET_PATH to run against a real decompressed MH_FILESET kernelcache.")

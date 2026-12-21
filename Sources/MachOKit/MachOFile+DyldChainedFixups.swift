@@ -187,6 +187,38 @@ extension MachOFile.DyldChainedFixups {
         }
     }
 
+    /// Resolves the on-disk byte range (relative to `machO.headerStartOffset`)
+    /// of the Mach-O segment that owns `startsInSegment`.
+    ///
+    /// `dyld_chained_starts_in_segment.segment_offset` is a VM offset relative
+    /// to `__TEXT.vmaddr` (`seg.vmaddr - __TEXT.vmaddr`), not a file offset.
+    /// Whenever a preceding segment carries a zero-fill BSS tail
+    /// (`vmsize > filesize`), subsequent segments' `fileoff` diverges from
+    /// `segment_offset` (e.g. `__HIBDATA` and `__BOOTDATA` after `__DATA` in
+    /// standalone arm64e kernels). Indexing `machO`'s segments by
+    /// `startsInSegment.segmentIndex` matches dyld's
+    /// `ChainedFixups::forEachFixupChainStartLocation`.
+    private func segmentFileRange(
+        of startsInSegment: DyldChainedStartsInSegment,
+        in machO: MachOFile
+    ) -> (fileOffset: UInt64, fileSize: UInt64)? {
+        if machO.is64Bit {
+            let segments = machO.segments64
+            guard segments.indices.contains(startsInSegment.segmentIndex) else {
+                return nil
+            }
+            let segment = segments[startsInSegment.segmentIndex]
+            return (segment.unsignedFileOffset, segment.unsignedFileSize)
+        } else {
+            let segments = machO.segments32
+            guard segments.indices.contains(startsInSegment.segmentIndex) else {
+                return nil
+            }
+            let segment = segments[startsInSegment.segmentIndex]
+            return (segment.unsignedFileOffset, segment.unsignedFileSize)
+        }
+    }
+
     // https://github.com/apple-oss-distributions/dyld/blob/d1a0f6869ece370913a3f749617e457f3b4cd7c4/common/MachOLoaded.cpp#L884
     // xcrun dyld_info -fixup_chain_details "Path to Binary"
     // xcrun dyld_info -fixups "Path to Binary"
@@ -198,7 +230,9 @@ extension MachOFile.DyldChainedFixups {
         let pageStarts = pageStartTable(of: startsInSegment)
         guard pages.count > 0, startsInSegment.page_size > 0 else { return [] }
 
-        guard let segmentFileOffset = Int(exactly: startsInSegment.segment_offset),
+        guard let segmentRange = segmentFileRange(of: startsInSegment, in: machO),
+              segmentRange.fileSize > 0,
+              let segmentFileOffset = Int(exactly: segmentRange.fileOffset),
               case (let sliceStart, false) = machO.headerStartOffset.addingReportingOverflow(segmentFileOffset),
               sliceStart >= 0,
               sliceStart < machO.fileHandle.size else {
@@ -206,8 +240,10 @@ extension MachOFile.DyldChainedFixups {
         }
         let pageSize: Int = numericCast(startsInSegment.page_size)
         let (requestedLength, lengthOverflow) = pages.count.multipliedReportingOverflow(by: pageSize)
-        let availableLength = machO.fileHandle.size - sliceStart
-        let sliceLength = lengthOverflow ? availableLength : min(requestedLength, availableLength)
+        let availableInFile = machO.fileHandle.size - sliceStart
+        let availableInSegment = Int(exactly: segmentRange.fileSize) ?? availableInFile
+        let maximumReadableLength = min(availableInFile, availableInSegment)
+        let sliceLength = lengthOverflow ? maximumReadableLength : min(requestedLength, maximumReadableLength)
         guard sliceLength > 0,
               let pagesFileSlice = try? machO.fileHandle.fileSlice(
                 offset: sliceStart,
@@ -229,15 +265,27 @@ extension MachOFile.DyldChainedFixups {
                     let overflowEntry = pageStarts[overflowIndex]
                     chainEnd = overflowEntry & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
                     offsetInPage = overflowEntry & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
-                    let pageContentStart: Int = index * numericCast(startsInSegment.page_size)
+                    let pageContentStart: Int = index * pageSize
                     let chainOffset = pageContentStart + numericCast(offsetInPage)
-                    walkChain(offset: chainOffset, pagesFileSlice: pagesFileSlice, of: startsInSegment, pointers: &pointers)
+                    walkChain(
+                        offset: chainOffset,
+                        pointerOffsetBias: segmentFileOffset,
+                        pagesFileSlice: pagesFileSlice,
+                        of: startsInSegment,
+                        pointers: &pointers
+                    )
                     overflowIndex += 1
                 }
             } else {
-                let pageContentStart: Int = index * numericCast(startsInSegment.page_size)
+                let pageContentStart: Int = index * pageSize
                 let chainOffset = pageContentStart + numericCast(offsetInPage)
-                walkChain(offset: chainOffset, pagesFileSlice: pagesFileSlice, of: startsInSegment, pointers: &pointers)
+                walkChain(
+                    offset: chainOffset,
+                    pointerOffsetBias: segmentFileOffset,
+                    pagesFileSlice: pagesFileSlice,
+                    of: startsInSegment,
+                    pointers: &pointers
+                )
             }
         }
 
@@ -260,14 +308,20 @@ extension MachOFile.DyldChainedFixups {
         for startsInSegment in startsInSegments(of: startsInImage) {
             let pageSize = Int(startsInSegment.page_size)
             let pageCount = Int(startsInSegment.page_count)
-            guard pageSize > 0, pageCount > 0, let pointerFormat = startsInSegment.pointerFormat else {
+            guard pageSize > 0,
+                  pageCount > 0,
+                  let pointerFormat = startsInSegment.pointerFormat,
+                  let segmentRange = segmentFileRange(of: startsInSegment, in: machO),
+                  segmentRange.fileSize > 0 else {
                 continue
             }
 
-            let segmentFileOffset = startsInSegment.segment_offset
-            let (segmentEndOffset, segmentEndOverflow) = segmentFileOffset.addingReportingOverflow(
-                UInt64(pageSize) * UInt64(pageCount)
-            )
+            let segmentFileOffset = segmentRange.fileOffset
+            let (pagesByteCount, pagesByteOverflow) = UInt64(pageSize).multipliedReportingOverflow(by: UInt64(pageCount))
+            let effectiveSegmentLength = pagesByteOverflow
+                ? segmentRange.fileSize
+                : min(pagesByteCount, segmentRange.fileSize)
+            let (segmentEndOffset, segmentEndOverflow) = segmentFileOffset.addingReportingOverflow(effectiveSegmentLength)
             guard !segmentEndOverflow else { continue }
 
             let overlapStart = max(fileRange.lowerBound, segmentFileOffset)
@@ -281,13 +335,19 @@ extension MachOFile.DyldChainedFixups {
             guard firstPageIndex >= 0, lastPageIndex < pages.count else { continue }
 
             let slicePageCount = lastPageIndex - firstPageIndex + 1
-            let sliceBaseOffset = segmentFileOffset + UInt64(firstPageIndex) * UInt64(pageSize)
-            guard let sliceBaseInt = Int(exactly: sliceBaseOffset) else { continue }
+            let (firstPageByteOffset, firstPageOverflow) = UInt64(firstPageIndex).multipliedReportingOverflow(by: UInt64(pageSize))
+            guard !firstPageOverflow else { continue }
+            let (sliceBaseOffset, sliceBaseOverflow) = segmentFileOffset.addingReportingOverflow(firstPageByteOffset)
+            guard !sliceBaseOverflow, let sliceBaseInt = Int(exactly: sliceBaseOffset) else { continue }
             let (sliceStart, sliceStartOverflow) = machO.headerStartOffset.addingReportingOverflow(sliceBaseInt)
             guard !sliceStartOverflow, sliceStart >= 0, sliceStart < machO.fileHandle.size else {
                 continue
             }
-            let sliceLength = min(slicePageCount * pageSize, machO.fileHandle.size - sliceStart)
+            let availableInFile = machO.fileHandle.size - sliceStart
+            let availableInSegment = Int(exactly: segmentEndOffset - sliceBaseOffset) ?? availableInFile
+            let maximumReadableLength = min(availableInFile, availableInSegment)
+            let (requestedSliceLength, sliceLengthOverflow) = slicePageCount.multipliedReportingOverflow(by: pageSize)
+            let sliceLength = sliceLengthOverflow ? maximumReadableLength : min(requestedSliceLength, maximumReadableLength)
             guard sliceLength > 0,
                   let pagesFileSlice = try? machO.fileHandle.fileSlice(
                     offset: sliceStart,
@@ -360,6 +420,7 @@ extension MachOFile.DyldChainedFixups {
 
     private func walkChain(
         offset: Int,
+        pointerOffsetBias: Int,
         pagesFileSlice: FileSlice,
         of startsInSegment: DyldChainedStartsInSegment,
         pointers: inout [DyldChainedFixupPointer]
@@ -367,13 +428,17 @@ extension MachOFile.DyldChainedFixups {
         guard let pointerFormat = startsInSegment.pointerFormat else {
             return
         }
+        let pointerWidth = pointerFormat.is64Bit ? 8 : 4
         _ = DyldChainedFixupPointer.walkChain(
             startOffset: offset,
-            pointerOffsetBias: numericCast(startsInSegment.segment_offset),
+            pointerOffsetBias: pointerOffsetBias,
             pointerFormat: pointerFormat,
             pointers: &pointers
         ) { offset in
-            _fixupInfo(
+            guard offset >= 0, offset + pointerWidth <= pagesFileSlice.size else {
+                return nil
+            }
+            return _fixupInfo(
                 at: offset,
                 in: pagesFileSlice,
                 pointerFormat: pointerFormat
@@ -385,33 +450,51 @@ extension MachOFile.DyldChainedFixups {
 extension MachOFile.DyldChainedFixups {
     public func pointer(for offset: UInt64, in machO: MachOFile) -> DyldChainedFixupPointer? {
         guard let startsInImage = startsInImage else { return nil }
-        guard let startsInSegment = startsInSegments(of: startsInImage)
-            .first(where: {
-                let segmentSize = UInt64($0.page_size) * UInt64($0.page_count)
-                return $0.segment_offset <= offset && offset - $0.segment_offset < segmentSize
-            }) else {
-            return nil
+        var matched: (startsInSegment: DyldChainedStartsInSegment, fileOffset: UInt64, effectiveLength: UInt64)?
+        for candidate in startsInSegments(of: startsInImage) {
+            guard candidate.page_size > 0,
+                  candidate.page_count > 0,
+                  let segmentRange = segmentFileRange(of: candidate, in: machO),
+                  segmentRange.fileSize > 0 else {
+                continue
+            }
+            let (pagesByteCount, pagesByteOverflow) = UInt64(candidate.page_size)
+                .multipliedReportingOverflow(by: UInt64(candidate.page_count))
+            let effectiveLength = pagesByteOverflow
+                ? segmentRange.fileSize
+                : min(pagesByteCount, segmentRange.fileSize)
+            if segmentRange.fileOffset <= offset && offset - segmentRange.fileOffset < effectiveLength {
+                matched = (candidate, segmentRange.fileOffset, effectiveLength)
+                break
+            }
         }
+        guard let matched else { return nil }
 
+        let startsInSegment = matched.startsInSegment
         let pages = pages(of: startsInSegment)
         let pageStarts = pageStartTable(of: startsInSegment)
         let pageSize: Int = numericCast(startsInSegment.page_size)
         let pageIndex: Int = numericCast(
-            (offset - startsInSegment.segment_offset) / UInt64(pageSize)
+            (offset - matched.fileOffset) / UInt64(pageSize)
         )
         guard pageIndex >= 0, pageIndex < pages.count else { return nil }
         let page = pages[pageIndex]
         guard !page.isNone else { return nil }
 
-        guard let segmentFileOffset = Int(exactly: startsInSegment.segment_offset),
-              case (let sliceStart, false) = machO.headerStartOffset.addingReportingOverflow(segmentFileOffset),
+        let (pageByteOffset, pageByteOverflow) = UInt64(pageIndex).multipliedReportingOverflow(by: UInt64(pageSize))
+        guard !pageByteOverflow else { return nil }
+        let (pageFileOffset, pageFileOverflow) = matched.fileOffset.addingReportingOverflow(pageByteOffset)
+        guard !pageFileOverflow,
+              let pageFileOffsetInt = Int(exactly: pageFileOffset),
+              case (let sliceStart, false) = machO.headerStartOffset.addingReportingOverflow(pageFileOffsetInt),
               sliceStart >= 0,
               sliceStart < machO.fileHandle.size else {
             return nil
         }
-        let (requestedLength, lengthOverflow) = pages.count.multipliedReportingOverflow(by: pageSize)
-        let availableLength = machO.fileHandle.size - sliceStart
-        let sliceLength = lengthOverflow ? availableLength : min(requestedLength, availableLength)
+        let remainingInSegment = matched.effectiveLength - pageByteOffset
+        let availableInFile = machO.fileHandle.size - sliceStart
+        let availableInSegment = Int(exactly: remainingInSegment) ?? availableInFile
+        let sliceLength = min(pageSize, min(availableInFile, availableInSegment))
         guard sliceLength > 0,
               let pagesFileSlice = try? machO.fileHandle.fileSlice(
                 offset: sliceStart,
@@ -420,7 +503,6 @@ extension MachOFile.DyldChainedFixups {
             return nil
         }
 
-        let pageContentStart = pageIndex * pageSize
         var offsetInPage = page.offset
         if page.isMulti {
             var overflowIndex = Int(offsetInPage & ~UInt16(DYLD_CHAINED_PTR_START_MULTI))
@@ -429,11 +511,11 @@ extension MachOFile.DyldChainedFixups {
                 let overflowEntry = pageStarts[overflowIndex]
                 chainEnd = overflowEntry & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
                 offsetInPage = overflowEntry & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
-                let chainOffset = pageContentStart + numericCast(offsetInPage)
 
                 if let pointer = walkChainAndFindPointer(
                     for: offset,
-                    chainOffset: chainOffset,
+                    chainOffset: numericCast(offsetInPage),
+                    pointerOffsetBias: pageFileOffsetInt,
                     pagesFileSlice: pagesFileSlice,
                     of: startsInSegment
                 ) {
@@ -443,10 +525,10 @@ extension MachOFile.DyldChainedFixups {
                 overflowIndex += 1
             }
         } else {
-            let chainOffset = pageContentStart + numericCast(offsetInPage)
             return walkChainAndFindPointer(
                 for: offset,
-                chainOffset: chainOffset,
+                chainOffset: numericCast(offsetInPage),
+                pointerOffsetBias: pageFileOffsetInt,
                 pagesFileSlice: pagesFileSlice,
                 of: startsInSegment
             )
@@ -457,12 +539,14 @@ extension MachOFile.DyldChainedFixups {
     private func walkChainAndFindPointer(
         for targetOffset: UInt64,
         chainOffset: Int,
+        pointerOffsetBias: Int,
         pagesFileSlice: FileSlice,
         of startsInSegment: DyldChainedStartsInSegment
     ) -> DyldChainedFixupPointer? {
         guard let pointerFormat = startsInSegment.pointerFormat else {
             return nil
         }
+        let pointerWidth = pointerFormat.is64Bit ? 8 : 4
         var chainOffset = chainOffset
 
         let stride = pointerFormat.stride
@@ -470,18 +554,23 @@ extension MachOFile.DyldChainedFixups {
         var chainEnd = false
 
         while !stop && !chainEnd {
-            guard let fixupInfo = _fixupInfo(
-                at: chainOffset,
-                in: pagesFileSlice,
-                pointerFormat: pointerFormat
-            ) else {
+            guard chainOffset >= 0,
+                  chainOffset + pointerWidth <= pagesFileSlice.size,
+                  let fixupInfo = _fixupInfo(
+                    at: chainOffset,
+                    in: pagesFileSlice,
+                    pointerFormat: pointerFormat
+                  ) else {
                 stop = true
                 continue
             }
 
-            let pointerOffset = numericCast(startsInSegment.segment_offset) + chainOffset
+            let (pointerOffset, pointerOffsetOverflow) = pointerOffsetBias.addingReportingOverflow(chainOffset)
+            guard !pointerOffsetOverflow, pointerOffset >= 0 else {
+                return nil
+            }
 
-            if pointerOffset == targetOffset {
+            if UInt64(pointerOffset) == targetOffset {
                 return DyldChainedFixupPointer(
                     offset: pointerOffset,
                     fixupInfo: fixupInfo
@@ -491,7 +580,12 @@ extension MachOFile.DyldChainedFixups {
             if fixupInfo.next == 0 {
                 chainEnd = true
             } else {
-                chainOffset += stride * fixupInfo.next
+                let (distance, distanceOverflow) = stride.multipliedReportingOverflow(by: fixupInfo.next)
+                let (nextOffset, nextOffsetOverflow) = chainOffset.addingReportingOverflow(distance)
+                guard !distanceOverflow, !nextOffsetOverflow, nextOffset > chainOffset else {
+                    return nil
+                }
+                chainOffset = nextOffset
             }
         }
 
