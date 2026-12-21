@@ -413,6 +413,123 @@ final class FilesetMachOTests: XCTestCase {
         XCTAssertEqual(driver.resolveRebase(at: Self.page1FirstSlot), Self.page1FirstTargetOffset)
         XCTAssertEqual(driver.resolveOptionalRebase(at: Self.page1FirstSlot), Self.page1FirstTargetOffset)
         XCTAssertNil(driver.resolveOptionalRebase(at: 0x10000))
+
+        // Bit-47 PAC zeroing inside a high-half pointer with top 16 bits == 0xFFFF is still restored.
+        XCTAssertEqual(driver.stripPointerTags(of: 0xFFFF_7E00_0700_C000), Self.driverEntryAddress)
+
+        // Negative headerStartOffsetInFileset is rejected rather than reading out of range.
+        XCTAssertThrowsError(try MachOFile(
+            url: fileset.url,
+            imagePath: "bad",
+            headerStartOffsetInFileset: -32,
+            fileset: fileset
+        ))
+    }
+
+    func testMultiChainPageAndShortLastPageInFileRange() throws {
+        // Build a minimal binary where __DATA_CONST has 1 short page (only 0x200 bytes
+        // instead of full 0x4000 page_size) with DYLD_CHAINED_PTR_START_MULTI pointing
+        // to an overflow table at index >= page_count (2 separate chains on page 0).
+        let textAddress: UInt64 = 0xFFFF_FE00_0700_4000
+        let dataConstAddress: UInt64 = 0xFFFF_FE00_0700_8000
+        let dataConstFileOffset: UInt64 = 0x4000
+        let dataConstFileSize: UInt64 = 0x200 // intentionally shorter than 0x4000 page_size!
+        let linkEditAddress: UInt64 = 0xFFFF_FE00_0700_C000
+        let linkEditFileOffset: UInt64 = 0x4200
+        let linkEditFileSize: UInt64 = 0x200
+        var bytes = [UInt8](repeating: 0, count: Int(linkEditFileOffset + linkEditFileSize))
+
+        func write<Value: FixedWidthInteger>(_ value: Value, at offset: Int) {
+            withUnsafeBytes(of: value.littleEndian) { source in
+                for (index, byte) in source.enumerated() {
+                    bytes[offset + index] = byte
+                }
+            }
+        }
+        func writeString(_ string: String, at offset: Int) {
+            for (index, byte) in string.utf8.enumerated() {
+                bytes[offset + index] = byte
+            }
+        }
+        func writeSegment64(named name: String, at offset: Int, vmaddr: UInt64, vmsize: UInt64, fileoff: UInt64, filesize: UInt64, prot: Int32) {
+            write(UInt32(0x19), at: offset)
+            write(UInt32(72), at: offset + 4)
+            writeString(name, at: offset + 8)
+            write(vmaddr, at: offset + 24)
+            write(vmsize, at: offset + 32)
+            write(fileoff, at: offset + 40)
+            write(filesize, at: offset + 48)
+            write(prot, at: offset + 56)
+            write(prot, at: offset + 60)
+        }
+
+        let fixupsOffset = Int(linkEditFileOffset)
+        write(UInt32(0), at: fixupsOffset + 0)
+        write(UInt32(32), at: fixupsOffset + 4)
+        write(UInt32(128), at: fixupsOffset + 8)
+        write(UInt32(128), at: fixupsOffset + 12)
+        write(UInt32(0), at: fixupsOffset + 16)
+        write(UInt32(1), at: fixupsOffset + 20)
+        write(UInt32(0), at: fixupsOffset + 24)
+
+        let startsInImageOffset = fixupsOffset + 32
+        write(UInt32(3), at: startsInImageOffset + 0)
+        write(UInt32(0), at: startsInImageOffset + 4)
+        write(UInt32(20), at: startsInImageOffset + 8)
+        write(UInt32(0), at: startsInImageOffset + 12)
+
+        // page_count = 1; page_start[0] = DYLD_CHAINED_PTR_START_MULTI | 1 (points to overflow index 1!)
+        // overflow[1] = 0x10 (chain 1), overflow[2] = DYLD_CHAINED_PTR_START_LAST | 0x80 (chain 2, last)
+        // Total size = 22 (header up to page_start) + 3 * 2 = 28 bytes.
+        let segStartsOffset = startsInImageOffset + 20
+        write(UInt32(28), at: segStartsOffset + 0)
+        write(UInt16(0x4000), at: segStartsOffset + 4)
+        write(UInt16(8), at: segStartsOffset + 6) // DYLD_CHAINED_PTR_64_KERNEL_CACHE
+        write(dataConstFileOffset, at: segStartsOffset + 8)
+        write(UInt32(0), at: segStartsOffset + 16)
+        write(UInt16(1), at: segStartsOffset + 20) // page_count = 1
+        write(UInt16(0x8000 | 1), at: segStartsOffset + 22) // page_start[0]: MULTI -> overflow index 1
+        write(UInt16(0x10), at: segStartsOffset + 24) // overflow[1]: offset 0x10
+        write(UInt16(0x8000 | 0x80), at: segStartsOffset + 26) // overflow[2]: offset 0x80 | LAST
+
+        write(Self.makeKernelCacheRebaseWord(target: 0x1100, next: 0), at: Int(dataConstFileOffset + 0x10))
+        write(Self.makeKernelCacheRebaseWord(target: 0x2200, next: 0), at: Int(dataConstFileOffset + 0x80))
+
+        var cursor = 32
+        writeSegment64(named: "__TEXT", at: cursor, vmaddr: textAddress, vmsize: 0x4000, fileoff: 0, filesize: 0x4000, prot: 5)
+        cursor += 72
+        writeSegment64(named: "__DATA_CONST", at: cursor, vmaddr: dataConstAddress, vmsize: 0x4000, fileoff: dataConstFileOffset, filesize: dataConstFileSize, prot: 3)
+        cursor += 72
+        writeSegment64(named: "__LINKEDIT", at: cursor, vmaddr: linkEditAddress, vmsize: linkEditFileSize, fileoff: linkEditFileOffset, filesize: linkEditFileSize, prot: 1)
+        cursor += 72
+        write(UInt32(0x8000_0034), at: cursor)
+        write(UInt32(16), at: cursor + 4)
+        write(UInt32(fixupsOffset), at: cursor + 8)
+        write(UInt32(160), at: cursor + 12)
+        cursor += 16
+
+        write(UInt32(0xFEED_FACF), at: 0)
+        write(UInt32(0x0100_000C), at: 4)
+        write(UInt32(0xC000_0002), at: 8)
+        write(UInt32(0xC), at: 12)
+        write(UInt32(4), at: 16)
+        write(UInt32(cursor - 32), at: 20)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FilesetMultiChainTests-\(UUID().uuidString)")
+        try Data(bytes).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+
+        let file = try MachOFile(url: url)
+        let fixups = try XCTUnwrap(file.dyldChainedFixups)
+        let pointers = fixups.pointers(inFileRange: dataConstFileOffset ..< (dataConstFileOffset + dataConstFileSize), in: file)
+        XCTAssertEqual(pointers.map(\.offset), [Int(dataConstFileOffset + 0x10), Int(dataConstFileOffset + 0x80)])
+        XCTAssertEqual(pointers.compactMap { $0.rebaseTargetRuntimeOffset(for: file) }, [0x1100, 0x2200])
+
+        let startsInImage = try XCTUnwrap(fixups.startsInImage)
+        let segStarts = try XCTUnwrap(fixups.startsInSegments(of: startsInImage).first)
+        let fullWalkPointers = fixups.pointers(of: segStarts, in: file)
+        XCTAssertEqual(fullWalkPointers.map(\.offset), [Int(dataConstFileOffset + 0x10), Int(dataConstFileOffset + 0x80)])
     }
 
     func testExternalDecompressedFilesetIfConfigured() throws {

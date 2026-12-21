@@ -191,8 +191,17 @@ public class MachOFile: MachORepresentable {
         self.headerStartOffsetInCache = headerStartOffsetInCache
         self.headerStartOffsetInFileset = headerStartOffsetInFileset
 
-        let headerOffset = headerStartOffset + headerStartOffsetInCache + headerStartOffsetInFileset
-        guard headerOffset >= 0, headerOffset + MemoryLayout<mach_header>.size <= fileHandle.size else {
+        guard headerStartOffset >= 0,
+              headerStartOffsetInCache >= 0,
+              headerStartOffsetInFileset >= 0 else {
+            throw MachOKitError.invalidMagic
+        }
+        let (baseHeaderOffset, baseOverflow) = headerStartOffset.addingReportingOverflow(headerStartOffsetInCache)
+        let (headerOffset, headerOverflow) = baseHeaderOffset.addingReportingOverflow(headerStartOffsetInFileset)
+        guard !baseOverflow,
+              !headerOverflow,
+              headerOffset >= 0,
+              headerOffset <= fileHandle.size - MemoryLayout<mach_header>.size else {
             throw MachOKitError.invalidMagic
         }
 
@@ -692,7 +701,7 @@ extension MachOFile {
     /// A Boolean value that indicates whether this Mach-O file was loaded as an entry
     /// of an enclosing `MH_FILESET` image.
     public var isLoadedFromFileset: Bool {
-        headerStartOffsetInFileset > 0
+        assembledFileset != nil || headerStartOffsetInFileset > 0
     }
 
     /// The enclosing `MH_FILESET` Mach-O file when this image was opened from one.

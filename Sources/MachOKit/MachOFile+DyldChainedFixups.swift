@@ -163,6 +163,30 @@ extension MachOFile.DyldChainedFixups: DyldChainedFixupsProtocol {
 }
 
 extension MachOFile.DyldChainedFixups {
+    /// Reads the complete `page_start` table of `startsInSegment`, including
+    /// any `DYLD_CHAINED_PTR_START_MULTI` overflow entries that follow the
+    /// first `page_count` entries up to `startsInSegment.size`.
+    private func pageStartTable(
+        of startsInSegment: DyldChainedStartsInSegment
+    ) -> [UInt16] {
+        let tableOffsetInStruct = startsInSegment.layoutOffset(of: \.page_start)
+        let tableStartInSlice = startsInSegment.offset + tableOffsetInStruct
+        guard tableStartInSlice >= 0, tableStartInSlice <= fileSlice.size else {
+            return []
+        }
+        let declaredBytes = Int(startsInSegment.size) - tableOffsetInStruct
+        let availableBytes = fileSlice.size - tableStartInSlice
+        let byteCount = min(max(declaredBytes, Int(startsInSegment.page_count) * MemoryLayout<UInt16>.size), availableBytes)
+        let entryCount = max(0, byteCount / MemoryLayout<UInt16>.size)
+        guard entryCount > 0 else { return [] }
+        let pointer = fileSlice.ptr
+            .advanced(by: tableStartInSlice)
+            .assumingMemoryBound(to: UInt16.self)
+        return UnsafeBufferPointer(start: pointer, count: entryCount).map {
+            isSwapped ? $0.byteSwapped : $0
+        }
+    }
+
     // https://github.com/apple-oss-distributions/dyld/blob/d1a0f6869ece370913a3f749617e457f3b4cd7c4/common/MachOLoaded.cpp#L884
     // xcrun dyld_info -fixup_chain_details "Path to Binary"
     // xcrun dyld_info -fixups "Path to Binary"
@@ -171,12 +195,19 @@ extension MachOFile.DyldChainedFixups {
         in machO: MachOFile
     ) -> [DyldChainedFixupPointer] {
         let pages = pages(of: startsInSegment)
+        let pageStarts = pageStartTable(of: startsInSegment)
         guard pages.count > 0, startsInSegment.page_size > 0 else { return [] }
 
-        let pagesFileSlice = try! machO.fileHandle.fileSlice(
-            offset: machO.headerStartOffset + numericCast(startsInSegment.segment_offset),
-            length: pages.count * numericCast(startsInSegment.page_size)
-        )
+        let sliceStart = machO.headerStartOffset + numericCast(startsInSegment.segment_offset)
+        guard sliceStart >= 0, sliceStart < machO.fileHandle.size else { return [] }
+        let sliceLength = min(pages.count * numericCast(startsInSegment.page_size), machO.fileHandle.size - sliceStart)
+        guard sliceLength > 0,
+              let pagesFileSlice = try? machO.fileHandle.fileSlice(
+                offset: sliceStart,
+                length: sliceLength
+              ) else {
+            return []
+        }
 
         var pointers: [DyldChainedFixupPointer] = []
 
@@ -187,9 +218,10 @@ extension MachOFile.DyldChainedFixups {
             if page.isMulti {
                 var overflowIndex = Int(offsetInPage & ~UInt16(DYLD_CHAINED_PTR_START_MULTI))
                 var chainEnd = false
-                while !chainEnd {
-                    chainEnd = pages[overflowIndex].offset & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
-                    offsetInPage = pages[overflowIndex].offset & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
+                while !chainEnd, overflowIndex < pageStarts.count {
+                    let overflowEntry = pageStarts[overflowIndex]
+                    chainEnd = overflowEntry & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
+                    offsetInPage = overflowEntry & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
                     let pageContentStart: Int = index * numericCast(startsInSegment.page_size)
                     let chainOffset = pageContentStart + numericCast(offsetInPage)
                     walkChain(offset: chainOffset, pagesFileSlice: pagesFileSlice, of: startsInSegment, pointers: &pointers)
@@ -238,20 +270,26 @@ extension MachOFile.DyldChainedFixups {
             let firstPageIndex = Int((overlapStart - segmentFileOffset) / UInt64(pageSize))
             let lastPageIndex = Int((overlapEnd - 1 - segmentFileOffset) / UInt64(pageSize))
             let pages = pages(of: startsInSegment)
+            let pageStarts = pageStartTable(of: startsInSegment)
             guard firstPageIndex >= 0, lastPageIndex < pages.count else { continue }
 
             let slicePageCount = lastPageIndex - firstPageIndex + 1
             let sliceBaseOffset = segmentFileOffset + UInt64(firstPageIndex) * UInt64(pageSize)
             guard let sliceBaseInt = Int(exactly: sliceBaseOffset) else { continue }
             let (sliceStart, sliceStartOverflow) = machO.headerStartOffset.addingReportingOverflow(sliceBaseInt)
-            guard !sliceStartOverflow,
+            guard !sliceStartOverflow, sliceStart >= 0, sliceStart < machO.fileHandle.size else {
+                continue
+            }
+            let sliceLength = min(slicePageCount * pageSize, machO.fileHandle.size - sliceStart)
+            guard sliceLength > 0,
                   let pagesFileSlice = try? machO.fileHandle.fileSlice(
                     offset: sliceStart,
-                    length: slicePageCount * pageSize
+                    length: sliceLength
                   ) else {
                 continue
             }
 
+            let pointerWidth = pointerFormat.is64Bit ? 8 : 4
             var pagePointers: [DyldChainedFixupPointer] = []
             for pageIndex in firstPageIndex ... lastPageIndex {
                 let page = pages[pageIndex]
@@ -261,16 +299,20 @@ extension MachOFile.DyldChainedFixups {
                 if page.isMulti {
                     var overflowIndex = Int(offsetInPage & ~UInt16(DYLD_CHAINED_PTR_START_MULTI))
                     var chainEnd = false
-                    while !chainEnd, overflowIndex < pages.count {
-                        chainEnd = pages[overflowIndex].offset & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
-                        offsetInPage = pages[overflowIndex].offset & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
+                    while !chainEnd, overflowIndex < pageStarts.count {
+                        let overflowEntry = pageStarts[overflowIndex]
+                        chainEnd = overflowEntry & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
+                        offsetInPage = overflowEntry & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
                         _ = DyldChainedFixupPointer.walkChain(
                             startOffset: localPageStart + Int(offsetInPage),
                             pointerOffsetBias: sliceBaseInt,
                             pointerFormat: pointerFormat,
                             pointers: &pagePointers
                         ) { offset in
-                            _fixupInfo(
+                            guard offset >= 0, offset + pointerWidth <= pagesFileSlice.size else {
+                                return nil
+                            }
+                            return _fixupInfo(
                                 at: offset,
                                 in: pagesFileSlice,
                                 pointerFormat: pointerFormat
@@ -285,7 +327,10 @@ extension MachOFile.DyldChainedFixups {
                         pointerFormat: pointerFormat,
                         pointers: &pagePointers
                     ) { offset in
-                        _fixupInfo(
+                        guard offset >= 0, offset + pointerWidth <= pagesFileSlice.size else {
+                            return nil
+                        }
+                        return _fixupInfo(
                             at: offset,
                             in: pagesFileSlice,
                             pointerFormat: pointerFormat

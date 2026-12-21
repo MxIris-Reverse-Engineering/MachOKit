@@ -71,7 +71,8 @@ extension SectionProtocol {
             return nil
         }
         let runtimeAddress = address &+ UInt64(bitPattern: Int64(vmaddrSlide))
-        guard let pointer = UnsafeRawPointer(bitPattern: UInt(truncatingIfNeeded: runtimeAddress)) else {
+        guard let addressBits = UInt(exactly: runtimeAddress),
+              let pointer = UnsafeRawPointer(bitPattern: addressBits) else {
             return nil
         }
         return Data(bytes: pointer, count: byteCount)
