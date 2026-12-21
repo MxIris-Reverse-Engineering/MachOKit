@@ -704,7 +704,8 @@ extension MachOImage {
     ) -> DyldChainedFixups? {
         let sectionAddress = section.unsignedAddress
         let sectionSize = section.unsignedSize
-        guard !Self._isZerofillSection(section),
+        guard textSegment.unsignedFileOffset == 0,
+              !Self._isZerofillSection(section),
               sectionSize >= UInt64(DyldChainedFixupsHeader.layoutSize),
               let byteCount = Int(exactly: sectionSize) else {
             return nil

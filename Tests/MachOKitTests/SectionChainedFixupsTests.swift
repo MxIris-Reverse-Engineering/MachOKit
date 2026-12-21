@@ -1014,4 +1014,91 @@ final class SectionChainedFixupsTests: XCTestCase {
         XCTAssertEqual(userlandFile.fileOffset(of: 0xA280_0000_07FF_C000), 0)
         try withMachOImage(from: userlandData) { verifyUserland(in: $0) }
     }
+
+    func testMachOImageSectionFallbackReturnsNilWhenTextSegmentHasNonZeroFileOffset() throws {
+        // Construct a 64-bit Mach-O where a preceding __HEADER segment owns fileoff 0
+        // and __TEXT starts at fileoff 0x4000 with (__TEXT, __chain_fixups) at fileoff 0x5000.
+        let headerSegmentSize: UInt64 = 0x4000
+        let textSegmentSize: UInt64 = 0x4000
+        let totalSize = Int(headerSegmentSize + textSegmentSize)
+        var data = Data(count: totalSize)
+
+        let headerSegmentCommandSize = MemoryLayout<segment_command_64>.size
+        let textSegmentCommandSize = MemoryLayout<segment_command_64>.size + MemoryLayout<section_64>.size
+
+        var header = mach_header_64()
+        header.magic = UInt32(MH_MAGIC_64)
+        header.cputype = CPU_TYPE_ARM64
+        header.cpusubtype = CPU_SUBTYPE_ARM64E
+        header.filetype = UInt32(MH_EXECUTE)
+        header.ncmds = 2
+        header.sizeofcmds = UInt32(headerSegmentCommandSize + textSegmentCommandSize)
+        Self.storeStructure(header, to: &data, at: 0)
+
+        var cursor = MemoryLayout<mach_header_64>.size
+
+        var headerSegment = segment_command_64()
+        headerSegment.cmd = UInt32(LC_SEGMENT_64)
+        headerSegment.cmdsize = UInt32(headerSegmentCommandSize)
+        Self.copyName("__HEADER", into: &headerSegment.segname)
+        headerSegment.vmaddr = Self.textVirtualMemoryAddress
+        headerSegment.vmsize = headerSegmentSize
+        headerSegment.fileoff = 0
+        headerSegment.filesize = headerSegmentSize
+        headerSegment.maxprot = VM_PROT_READ
+        headerSegment.initprot = VM_PROT_READ
+        headerSegment.nsects = 0
+        Self.storeStructure(headerSegment, to: &data, at: cursor)
+        cursor += headerSegmentCommandSize
+
+        let shiftedTextAddress = Self.textVirtualMemoryAddress + headerSegmentSize
+        let payload = Self.makeChainedFixupsPayload(
+            segmentCount: 2,
+            dataSegmentIndex: 1,
+            pointerFormat: UInt16(DYLD_CHAINED_PTR_ARM64E_USERLAND24),
+            pageSize: 0x4000,
+            pageStartOffset: 0x10,
+            dataSegmentOffset: headerSegmentSize,
+            importSymbolName: "_shifted_text_symbol"
+        )
+
+        var textSegment = segment_command_64()
+        textSegment.cmd = UInt32(LC_SEGMENT_64)
+        textSegment.cmdsize = UInt32(textSegmentCommandSize)
+        Self.copyName("__TEXT", into: &textSegment.segname)
+        textSegment.vmaddr = shiftedTextAddress
+        textSegment.vmsize = textSegmentSize
+        textSegment.fileoff = headerSegmentSize
+        textSegment.filesize = textSegmentSize
+        textSegment.maxprot = VM_PROT_READ | VM_PROT_EXECUTE
+        textSegment.initprot = VM_PROT_READ | VM_PROT_EXECUTE
+        textSegment.nsects = 1
+        Self.storeStructure(textSegment, to: &data, at: cursor)
+        cursor += MemoryLayout<segment_command_64>.size
+
+        var section = section_64()
+        Self.copyName("__chain_fixups", into: &section.sectname)
+        Self.copyName("__TEXT", into: &section.segname)
+        section.addr = shiftedTextAddress + 0x1000
+        section.size = UInt64(payload.count)
+        section.offset = UInt32(headerSegmentSize + 0x1000)
+        section.align = 3
+        section.flags = UInt32(S_REGULAR)
+        Self.storeStructure(section, to: &data, at: cursor)
+
+        let payloadStart = Int(headerSegmentSize + 0x1000)
+        data.replaceSubrange(payloadStart ..< (payloadStart + payload.count), with: payload)
+
+        // MachOFile uses section.unsignedOffset and resolves the payload cleanly.
+        let fileURL = try writeTemporaryFixture(data, prefix: "ShiftedTextSegment")
+        let file = try MachOFile(url: fileURL)
+        let fileFixups = try XCTUnwrap(file.dyldChainedFixups)
+        XCTAssertEqual(fileFixups.header?.imports_count, 1)
+
+        // MachOImage assumes ptr is the base of __TEXT (fileoff == 0); when __TEXT has
+        // a non-zero fileoff, it must return nil rather than silently slicing __HEADER memory.
+        try withMachOImage(from: data) { image in
+            XCTAssertNil(image.dyldChainedFixups)
+        }
+    }
 }

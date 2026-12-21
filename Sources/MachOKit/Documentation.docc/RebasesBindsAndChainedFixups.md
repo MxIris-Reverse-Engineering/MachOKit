@@ -43,7 +43,7 @@ for symbol in machO.bindingSymbols {
 
 ## Chained Fixups
 
-Use `dyldChainedFixups` when the image uses `LC_DYLD_CHAINED_FIXUPS`.
+Use `dyldChainedFixups` when the image uses `LC_DYLD_CHAINED_FIXUPS`. On standalone files and memory images without `LC_DYLD_CHAINED_FIXUPS`, it also falls back to a standard `dyld_chained_fixups_header` stored in `(__TEXT, __chain_fixups)`.
 
 ```swift
 if let fixups = machO.dyldChainedFixups {
