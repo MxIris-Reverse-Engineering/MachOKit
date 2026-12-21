@@ -1038,7 +1038,34 @@ extension MachORepresentable {
         }
     }
 
+    /// Whether this binary lives in the kernel's high-half virtual address
+    /// space (`>= 0xFFFF_0000_0000_0000`), where userland PAC/TBI bitmasks
+    /// would zero out valid canonical high bits.
+    private var usesHighHalfAddressSpace: Bool {
+        if header.fileType == .fileset {
+            return true
+        }
+        guard is64Bit else { return false }
+        for segment in segments64 where segment.layout.vmaddr >= 0xFFFF_0000_0000_0000 {
+            return true
+        }
+        return false
+    }
+
     public func stripPointerTags(of rawVMAddr: UInt64) -> UInt64 {
+        if usesHighHalfAddressSpace {
+            // Canonical high-half kernel addresses (e.g. arm64e 0xfffffe00...
+            // and x86_64 0xffffff80...) have their top 16 bits set; signed
+            // arm64e kernel pointers carry bit 55 == 1 and restore canonical
+            // high bits via sign extension rather than zeroing them.
+            if rawVMAddr >= 0xFFFF_0000_0000_0000 {
+                return rawVMAddr
+            }
+            if (rawVMAddr & (1 << 55)) != 0 {
+                return rawVMAddr | 0xFFFF_8000_0000_0000
+            }
+            return rawVMAddr
+        }
         var vmaddr = rawVMAddr
         if let vmaddrMask {
             vmaddr &= vmaddrMask // PAC & objc tagged pointer

@@ -52,26 +52,24 @@ extension SegmentCommandProtocol {
     /// The segment's unslid virtual address range, including zero-fill memory.
     /// Returns `nil` if the range cannot be represented.
     public var virtualMemoryRange: Range<UInt64>? {
-        range(start: virtualMemoryAddress, size: virtualMemorySize)
+        unsignedRange(start: unsignedVirtualMemoryAddress, size: unsignedVirtualMemorySize)
     }
 
     /// The unslid virtual address range backed by the segment's file bytes.
     /// Excludes zero-fill memory beyond `fileSize`.
     /// Returns `nil` if the range cannot be represented.
     public var fileBackedVirtualMemoryRange: Range<UInt64>? {
-        range(start: virtualMemoryAddress, size: fileSize)
+        unsignedRange(start: unsignedVirtualMemoryAddress, size: unsignedFileSize)
     }
 
     /// The file-offset range described by the segment's `fileoff` and `filesize`.
     /// No enclosing fat-file slice offset or runtime slide is added.
     /// Returns `nil` if the range cannot be represented.
     public var fileRange: Range<UInt64>? {
-        range(start: fileOffset, size: fileSize)
+        unsignedRange(start: unsignedFileOffset, size: unsignedFileSize)
     }
 
-    private func range(start: Int, size: Int) -> Range<UInt64>? {
-        guard let start = UInt64(exactly: start),
-              let size = UInt64(exactly: size) else { return nil }
+    private func unsignedRange(start: UInt64, size: UInt64) -> Range<UInt64>? {
         let (end, overflow) = start.addingReportingOverflow(size)
         guard !overflow else { return nil }
         return start..<end
