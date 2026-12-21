@@ -198,9 +198,16 @@ extension MachOFile.DyldChainedFixups {
         let pageStarts = pageStartTable(of: startsInSegment)
         guard pages.count > 0, startsInSegment.page_size > 0 else { return [] }
 
-        let sliceStart = machO.headerStartOffset + numericCast(startsInSegment.segment_offset)
-        guard sliceStart >= 0, sliceStart < machO.fileHandle.size else { return [] }
-        let sliceLength = min(pages.count * numericCast(startsInSegment.page_size), machO.fileHandle.size - sliceStart)
+        guard let segmentFileOffset = Int(exactly: startsInSegment.segment_offset),
+              case (let sliceStart, false) = machO.headerStartOffset.addingReportingOverflow(segmentFileOffset),
+              sliceStart >= 0,
+              sliceStart < machO.fileHandle.size else {
+            return []
+        }
+        let pageSize: Int = numericCast(startsInSegment.page_size)
+        let (requestedLength, lengthOverflow) = pages.count.multipliedReportingOverflow(by: pageSize)
+        let availableLength = machO.fileHandle.size - sliceStart
+        let sliceLength = lengthOverflow ? availableLength : min(requestedLength, availableLength)
         guard sliceLength > 0,
               let pagesFileSlice = try? machO.fileHandle.fileSlice(
                 offset: sliceStart,
@@ -396,9 +403,15 @@ extension MachOFile.DyldChainedFixups {
         let page = pages[pageIndex]
         guard !page.isNone else { return nil }
 
-        let sliceStart = machO.headerStartOffset + numericCast(startsInSegment.segment_offset)
-        guard sliceStart >= 0, sliceStart < machO.fileHandle.size else { return nil }
-        let sliceLength = min(pages.count * pageSize, machO.fileHandle.size - sliceStart)
+        guard let segmentFileOffset = Int(exactly: startsInSegment.segment_offset),
+              case (let sliceStart, false) = machO.headerStartOffset.addingReportingOverflow(segmentFileOffset),
+              sliceStart >= 0,
+              sliceStart < machO.fileHandle.size else {
+            return nil
+        }
+        let (requestedLength, lengthOverflow) = pages.count.multipliedReportingOverflow(by: pageSize)
+        let availableLength = machO.fileHandle.size - sliceStart
+        let sliceLength = lengthOverflow ? availableLength : min(requestedLength, availableLength)
         guard sliceLength > 0,
               let pagesFileSlice = try? machO.fileHandle.fileSlice(
                 offset: sliceStart,
