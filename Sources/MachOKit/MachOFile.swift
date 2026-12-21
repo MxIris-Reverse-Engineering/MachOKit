@@ -33,6 +33,8 @@ public class MachOFile: MachORepresentable {
     private let assembledCache: DyldCache?
     // The cache opened later, for a file that was not assembled from one.
     private let memoizedCache = MemoizedReference<DyldCache>()
+    // The enclosing `MH_FILESET` Mach-O file when this image was opened from one.
+    private let assembledFileset: MachOFile?
 
     private var _fullCache: FullDyldCache? {
         memoizedFullCache.value
@@ -60,9 +62,16 @@ public class MachOFile: MachORepresentable {
     /// File offset of header start (dyld cache file)
     public let headerStartOffsetInCache: Int
 
+    /// File offset of header start inside an enclosing `MH_FILESET` image.
+    ///
+    /// Unlike `headerStartOffset`, segment `fileoff`, section `offset`, and
+    /// `__LINKEDIT` offsets of a fileset entry remain relative to the outer
+    /// fileset's start rather than to this entry's header.
+    public let headerStartOffsetInFileset: Int
+
     /// File offset of load commands list start
     public var cmdsStartOffset: Int {
-        headerStartOffset + headerStartOffsetInCache + headerSize
+        headerStartOffset + headerStartOffsetInCache + headerStartOffsetInFileset + headerSize
     }
 
     public var loadCommands: LoadCommands {
@@ -102,7 +111,27 @@ public class MachOFile: MachORepresentable {
             fileHandle: cache.fileHandle,
             headerStartOffset: 0,
             headerStartOffsetInCache: headerStartOffsetInCache,
-            cache: cache
+            headerStartOffsetInFileset: 0,
+            cache: cache,
+            fileset: nil
+        )
+    }
+
+    public convenience init(
+        url: URL,
+        imagePath: String? = nil,
+        headerStartOffsetInFileset: Int,
+        fileset: MachOFile
+    ) throws {
+        try self.init(
+            url: url,
+            imagePath: imagePath,
+            fileHandle: fileset.fileHandle,
+            headerStartOffset: fileset.headerStartOffset,
+            headerStartOffsetInCache: 0,
+            headerStartOffsetInFileset: headerStartOffsetInFileset,
+            cache: nil,
+            fileset: fileset
         )
     }
 
@@ -145,7 +174,9 @@ public class MachOFile: MachORepresentable {
         fileHandle: File,
         headerStartOffset: Int,
         headerStartOffsetInCache: Int,
-        cache: DyldCache? = nil
+        headerStartOffsetInFileset: Int = 0,
+        cache: DyldCache? = nil,
+        fileset: MachOFile? = nil
     ) throws {
         self.url = url
         self._imagePath = imagePath
@@ -154,12 +185,19 @@ public class MachOFile: MachORepresentable {
             for: fileHandle
         )
         self.assembledCache = cache
+        self.assembledFileset = fileset
 
         self.headerStartOffset = headerStartOffset
         self.headerStartOffsetInCache = headerStartOffsetInCache
+        self.headerStartOffsetInFileset = headerStartOffsetInFileset
+
+        let headerOffset = headerStartOffset + headerStartOffsetInCache + headerStartOffsetInFileset
+        guard headerOffset >= 0, headerOffset + MemoryLayout<mach_header>.size <= fileHandle.size else {
+            throw MachOKitError.invalidMagic
+        }
 
         var header: MachHeader = fileHandle.read(
-            offset: UInt64(headerStartOffset + headerStartOffsetInCache)
+            offset: UInt64(headerOffset)
         )
 
         guard let magic = header.magic else {
@@ -651,6 +689,17 @@ extension MachOFile {
         headerStartOffsetInCache > 0
     }
 
+    /// A Boolean value that indicates whether this Mach-O file was loaded as an entry
+    /// of an enclosing `MH_FILESET` image.
+    public var isLoadedFromFileset: Bool {
+        headerStartOffsetInFileset > 0
+    }
+
+    /// The enclosing `MH_FILESET` Mach-O file when this image was opened from one.
+    public var fileset: MachOFile? {
+        assembledFileset
+    }
+
     /// The `DyldCache` object associated with this Mach-O file, if available.
     ///
     /// This property attempts to lazily load the dyld cache based on the file URL.
@@ -883,6 +932,10 @@ extension MachOFile {
            let cache = self.cache {
             return cache.resolveRebase(at: offset)
         }
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveRebase(at: offset)
+        }
 
         guard let chainedFixup = dyldChainedFixups,
               let pointer = chainedFixup.pointer(for: offset, in: self) else {
@@ -900,6 +953,10 @@ extension MachOFile {
         if isLoadedFromDyldCache,
            let cache = self.cache {
             return cache.resolveOptionalRebase(at: offset)
+        }
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveOptionalRebase(at: offset)
         }
 
         guard let chainedFixup = dyldChainedFixups,
@@ -929,6 +986,10 @@ extension MachOFile {
     public func resolveBind(
         at offset: UInt64
     ) -> (DyldChainedImport, addend: UInt64)? {
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveBind(at: offset)
+        }
         guard let chainedFixup = dyldChainedFixups,
               let startsInImage = chainedFixup.startsInImage else {
             return nil
@@ -985,13 +1046,15 @@ extension MachOFile {
         of vmaddr: UInt64,
         in segments: Segments
     ) -> UInt64? where Segments.Element: SegmentCommandProtocol {
+        let isHighHalfAddress = vmaddr >= 0xFFFF_0000_0000_0000
         for segment in segments {
             let segmentVMAddr = segment.unsignedVirtualMemoryAddress
             if segmentVMAddr <= vmaddr,
                vmaddr - segmentVMAddr < segment.unsignedVirtualMemorySize {
-                return vmaddr - segmentVMAddr + UInt64(segment.fileOffset)
+                return vmaddr - segmentVMAddr + segment.unsignedFileOffset
             }
-            if vmaddr < segmentVMAddr,
+            if !isHighHalfAddress,
+               vmaddr < segmentVMAddr,
                segment.segmentName == SEG_TEXT {
                 return vmaddr
             }

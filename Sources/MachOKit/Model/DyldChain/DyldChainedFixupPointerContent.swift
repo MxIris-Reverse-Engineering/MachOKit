@@ -598,6 +598,18 @@ public struct DyldChainedPtr64KernelCacheRebase: DyldChainedPointerContentRebase
         numericCast(layout.target)
     }
 
+    public var cacheLevel: Int {
+        numericCast(layout.cacheLevel)
+    }
+
+    public var diversity: UInt16 {
+        numericCast(layout.diversity)
+    }
+
+    public var addrDiv: Bool {
+        layout.addrDiv != 0
+    }
+
     public var next: Int {
         numericCast(layout.next)
     }

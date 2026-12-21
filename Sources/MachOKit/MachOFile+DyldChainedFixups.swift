@@ -205,6 +205,107 @@ extension MachOFile.DyldChainedFixups {
         return pointers
     }
 
+    /// Walks only the pages whose file offsets overlap `fileRange`, returning
+    /// every chained fixup pointer whose file offset lies within `fileRange`.
+    ///
+    /// For large `MH_FILESET` kernelcaches whose outer fixup table holds over a
+    /// million pointers, walking a single kext's data range avoids decoding the
+    /// entire image.
+    public func pointers(
+        inFileRange fileRange: Range<UInt64>,
+        in machO: MachOFile
+    ) -> [DyldChainedFixupPointer] {
+        guard !fileRange.isEmpty, let startsInImage else { return [] }
+        var matchingPointers: [DyldChainedFixupPointer] = []
+
+        for startsInSegment in startsInSegments(of: startsInImage) {
+            let pageSize = Int(startsInSegment.page_size)
+            let pageCount = Int(startsInSegment.page_count)
+            guard pageSize > 0, pageCount > 0, let pointerFormat = startsInSegment.pointerFormat else {
+                continue
+            }
+
+            let segmentFileOffset = startsInSegment.segment_offset
+            let (segmentEndOffset, segmentEndOverflow) = segmentFileOffset.addingReportingOverflow(
+                UInt64(pageSize) * UInt64(pageCount)
+            )
+            guard !segmentEndOverflow else { continue }
+
+            let overlapStart = max(fileRange.lowerBound, segmentFileOffset)
+            let overlapEnd = min(fileRange.upperBound, segmentEndOffset)
+            guard overlapStart < overlapEnd else { continue }
+
+            let firstPageIndex = Int((overlapStart - segmentFileOffset) / UInt64(pageSize))
+            let lastPageIndex = Int((overlapEnd - 1 - segmentFileOffset) / UInt64(pageSize))
+            let pages = pages(of: startsInSegment)
+            guard firstPageIndex >= 0, lastPageIndex < pages.count else { continue }
+
+            let slicePageCount = lastPageIndex - firstPageIndex + 1
+            let sliceBaseOffset = segmentFileOffset + UInt64(firstPageIndex) * UInt64(pageSize)
+            guard let sliceBaseInt = Int(exactly: sliceBaseOffset) else { continue }
+            let (sliceStart, sliceStartOverflow) = machO.headerStartOffset.addingReportingOverflow(sliceBaseInt)
+            guard !sliceStartOverflow,
+                  let pagesFileSlice = try? machO.fileHandle.fileSlice(
+                    offset: sliceStart,
+                    length: slicePageCount * pageSize
+                  ) else {
+                continue
+            }
+
+            var pagePointers: [DyldChainedFixupPointer] = []
+            for pageIndex in firstPageIndex ... lastPageIndex {
+                let page = pages[pageIndex]
+                if page.isNone { continue }
+                let localPageStart = (pageIndex - firstPageIndex) * pageSize
+                var offsetInPage = page.offset
+                if page.isMulti {
+                    var overflowIndex = Int(offsetInPage & ~UInt16(DYLD_CHAINED_PTR_START_MULTI))
+                    var chainEnd = false
+                    while !chainEnd, overflowIndex < pages.count {
+                        chainEnd = pages[overflowIndex].offset & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
+                        offsetInPage = pages[overflowIndex].offset & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
+                        _ = DyldChainedFixupPointer.walkChain(
+                            startOffset: localPageStart + Int(offsetInPage),
+                            pointerOffsetBias: sliceBaseInt,
+                            pointerFormat: pointerFormat,
+                            pointers: &pagePointers
+                        ) { offset in
+                            _fixupInfo(
+                                at: offset,
+                                in: pagesFileSlice,
+                                pointerFormat: pointerFormat
+                            )
+                        }
+                        overflowIndex += 1
+                    }
+                } else {
+                    _ = DyldChainedFixupPointer.walkChain(
+                        startOffset: localPageStart + Int(offsetInPage),
+                        pointerOffsetBias: sliceBaseInt,
+                        pointerFormat: pointerFormat,
+                        pointers: &pagePointers
+                    ) { offset in
+                        _fixupInfo(
+                            at: offset,
+                            in: pagesFileSlice,
+                            pointerFormat: pointerFormat
+                        )
+                    }
+                }
+            }
+
+            for pointer in pagePointers {
+                guard pointer.offset >= 0 else { continue }
+                let pointerFileOffset = UInt64(pointer.offset)
+                if fileRange.contains(pointerFileOffset) {
+                    matchingPointers.append(pointer)
+                }
+            }
+        }
+
+        return matchingPointers
+    }
+
     private func walkChain(
         offset: Int,
         pagesFileSlice: FileSlice,
