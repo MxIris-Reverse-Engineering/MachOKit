@@ -527,9 +527,13 @@ final class FilesetMachOTests: XCTestCase {
         XCTAssertEqual(pointers.compactMap { $0.rebaseTargetRuntimeOffset(for: file) }, [0x1100, 0x2200])
 
         let startsInImage = try XCTUnwrap(fixups.startsInImage)
-        let segStarts = try XCTUnwrap(fixups.startsInSegments(of: startsInImage).first)
-        let fullWalkPointers = fixups.pointers(of: segStarts, in: file)
+        let dataConstStarts = try XCTUnwrap(fixups.startsInSegments(of: startsInImage).first { $0.page_count > 0 })
+        let fullWalkPointers = fixups.pointers(of: dataConstStarts, in: file)
         XCTAssertEqual(fullWalkPointers.map(\.offset), [Int(dataConstFileOffset + 0x10), Int(dataConstFileOffset + 0x80)])
+
+        let secondPointer = try XCTUnwrap(fixups.pointer(for: dataConstFileOffset + 0x80, in: file))
+        XCTAssertEqual(secondPointer.offset, Int(dataConstFileOffset + 0x80))
+        XCTAssertEqual(secondPointer.rebaseTargetRuntimeOffset(for: file), 0x2200)
     }
 
     func testExternalDecompressedFilesetIfConfigured() throws {

@@ -387,26 +387,35 @@ extension MachOFile.DyldChainedFixups {
         }
 
         let pages = pages(of: startsInSegment)
+        let pageStarts = pageStartTable(of: startsInSegment)
         let pageSize: Int = numericCast(startsInSegment.page_size)
         let pageIndex: Int = numericCast(
             (offset - startsInSegment.segment_offset) / UInt64(pageSize)
         )
+        guard pageIndex >= 0, pageIndex < pages.count else { return nil }
         let page = pages[pageIndex]
         guard !page.isNone else { return nil }
 
-        let pagesFileSlice = try! machO.fileHandle.fileSlice(
-            offset: machO.headerStartOffset + numericCast(startsInSegment.segment_offset),
-            length: pages.count * pageSize
-        )
+        let sliceStart = machO.headerStartOffset + numericCast(startsInSegment.segment_offset)
+        guard sliceStart >= 0, sliceStart < machO.fileHandle.size else { return nil }
+        let sliceLength = min(pages.count * pageSize, machO.fileHandle.size - sliceStart)
+        guard sliceLength > 0,
+              let pagesFileSlice = try? machO.fileHandle.fileSlice(
+                offset: sliceStart,
+                length: sliceLength
+              ) else {
+            return nil
+        }
 
         let pageContentStart = pageIndex * pageSize
         var offsetInPage = page.offset
         if page.isMulti {
             var overflowIndex = Int(offsetInPage & ~UInt16(DYLD_CHAINED_PTR_START_MULTI))
             var chainEnd = false
-            while !chainEnd {
-                chainEnd = pages[overflowIndex].offset & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
-                offsetInPage = pages[overflowIndex].offset & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
+            while !chainEnd, overflowIndex < pageStarts.count {
+                let overflowEntry = pageStarts[overflowIndex]
+                chainEnd = overflowEntry & UInt16(DYLD_CHAINED_PTR_START_LAST) != 0
+                offsetInPage = overflowEntry & ~UInt16(DYLD_CHAINED_PTR_START_LAST)
                 let chainOffset = pageContentStart + numericCast(offsetInPage)
 
                 if let pointer = walkChainAndFindPointer(
