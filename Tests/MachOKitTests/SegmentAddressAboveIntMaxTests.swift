@@ -1,5 +1,5 @@
 import XCTest
-@testable import MachOKit
+@_spi(Support) @testable import MachOKit
 
 /// A kernel's segments sit above 2^63: the x86_64 kernel's `__TEXT` starts
 /// at 0xffffff8000200000. `virtualMemoryAddress` and `Section.address` widen
