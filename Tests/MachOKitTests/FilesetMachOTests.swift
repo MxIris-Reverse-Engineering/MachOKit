@@ -414,4 +414,25 @@ final class FilesetMachOTests: XCTestCase {
         XCTAssertEqual(driver.resolveOptionalRebase(at: Self.page1FirstSlot), Self.page1FirstTargetOffset)
         XCTAssertNil(driver.resolveOptionalRebase(at: 0x10000))
     }
+
+    func testExternalDecompressedFilesetIfConfigured() throws {
+        guard let path = ProcessInfo.processInfo.environment["MACHOKIT_TEST_FILESET_PATH"], !path.isEmpty else {
+            throw XCTSkip("Set MACHOKIT_TEST_FILESET_PATH to run against a real decompressed MH_FILESET kernelcache.")
+        }
+        let fileset = try MachOFile(url: URL(fileURLWithPath: path))
+        XCTAssertEqual(fileset.header.fileType, .fileset)
+        let entries = fileset.filesetEntries
+        XCTAssertGreaterThan(entries.count, 100)
+
+        let children = try fileset.filesetMachOFiles()
+        XCTAssertEqual(children.count, entries.count)
+        let kernel = try XCTUnwrap(children.first { $0.imagePath == "com.apple.kernel" })
+        XCTAssertGreaterThan(kernel.symbols.count, 1000)
+
+        let fixups = try XCTUnwrap(fileset.dyldChainedFixups)
+        let dataConst = try XCTUnwrap(kernel.segments64.first { $0.segmentName == "__DATA_CONST" })
+        let range = dataConst.unsignedFileOffset ..< (dataConst.unsignedFileOffset + dataConst.unsignedFileSize)
+        let kernelDataPointers = fixups.pointers(inFileRange: range, in: fileset)
+        XCTAssertGreaterThan(kernelDataPointers.count, 100)
+    }
 }
