@@ -3,7 +3,8 @@ import XCTest
 @testable import MachOKit
 
 /// Synthetic Mach-O unit tests covering `(__TEXT, __chain_fixups)` fallback
-/// parsing in both `MachOFile` and `MachOImage`.
+/// parsing and generalized high-half canonical pointer tag stripping in both
+/// `MachOFile` and `MachOImage`.
 final class SectionChainedFixupsTests: XCTestCase {
     private static let textVirtualMemoryAddress: UInt64 = 0x0000_0000_07FF_C000
     private static let textFileSize: UInt64 = 0x4000
@@ -29,6 +30,7 @@ final class SectionChainedFixupsTests: XCTestCase {
 
     private struct SectionFixtureConfiguration {
         var textAddress: UInt64 = SectionChainedFixupsTests.textVirtualMemoryAddress
+        var dataAddressOverride: UInt64?
         var headerFileType: UInt32 = UInt32(MH_EXECUTE)
         var headerFlags: UInt32 = 0
         var includeChainFixupsSection: Bool = true
@@ -179,7 +181,7 @@ final class SectionChainedFixupsTests: XCTestCase {
             : Int(dataFileOffset + dataFileSize)
         var data = Data(count: totalSize)
 
-        let dataAddress = configuration.textAddress &+ textFileSize
+        let dataAddress = configuration.dataAddressOverride ?? (configuration.textAddress &+ textFileSize)
         let linkEditAddress = dataAddress &+ dataFileSize
 
         let textSectionCount: UInt32 = configuration.includeChainFixupsSection ? 2 : 1
@@ -872,5 +874,144 @@ final class SectionChainedFixupsTests: XCTestCase {
         XCTAssertTrue(child.isLoadedFromFileset)
         XCTAssertTrue(child.sections64.contains { $0.sectionName == "__chain_fixups" })
         XCTAssertNil(child.dyldChainedFixups)
+    }
+
+    func testHighHalf22BitCanonicalMaskRestoresBits42Through63() throws {
+        // Preloaded kernel with T1SZ == 22 (42-bit VA, canonical base 0xFFFF_FC00_0000_0000).
+        let textAddress: UInt64 = 0xFFFF_FC00_0000_4000
+        let dataSlotAddress: UInt64 = 0xFFFF_FC00_0000_8010
+
+        var preloadConfiguration = SectionFixtureConfiguration()
+        preloadConfiguration.textAddress = textAddress
+        preloadConfiguration.headerFileType = UInt32(MH_PRELOAD)
+        preloadConfiguration.includeChainFixupsSection = false
+
+        let preloadData = Self.make64BitFixture(configuration: preloadConfiguration)
+        let preloadURL = try writeTemporaryFixture(preloadData, prefix: "HighHalf22BitCanonicalMask")
+        let preloadFile = try MachOFile(url: preloadURL)
+
+        func verify22BitStripping<MachO: MachORepresentable>(in machO: MachO) {
+            // PAC-signed pointers with bit 55 == 1 and zero/mixed bits in 42...46
+            // must restore all bits 42...63 to 1 while preserving bits 0...41.
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0000_0000_4000), textAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_8000_0000_4000), textAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_A400_0000_4000), textAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_8000_0000_8010), dataSlotAddress)
+
+            // Bits 40 and 41 belong to the 42-bit virtual address and must not be clobbered.
+            XCTAssertEqual(machO.stripPointerTags(of: 0x9380_0112_3456_7890), 0xFFFF_FD12_3456_7890)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0212_3456_7890), 0xFFFF_FE12_3456_7890)
+
+            // Already-canonical high-half pointer and low-half (bit 55 == 0) pointer stay intact.
+            XCTAssertEqual(machO.stripPointerTags(of: textAddress), textAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0x0000_0001_0000_4000), 0x0000_0001_0000_4000)
+        }
+
+        verify22BitStripping(in: preloadFile)
+        XCTAssertEqual(preloadFile.fileOffset(of: 0xA280_0000_0000_4000), 0)
+        XCTAssertEqual(preloadFile.fileOffset(of: 0xFFFF_8000_0000_8010), Self.dataFileOffset + 0x10)
+        try withMachOImage(from: preloadData) { preloadImage in
+            verify22BitStripping(in: preloadImage)
+        }
+
+        // Even when another segment sits in 0xFFFF_FE00_... ahead of a 0xFFFF_FC00_... segment,
+        // the lowest high-half segment governs the 22-bit canonical mask.
+        var mixedSegmentsConfiguration = SectionFixtureConfiguration()
+        mixedSegmentsConfiguration.textAddress = 0xFFFF_FE00_0000_0000
+        mixedSegmentsConfiguration.dataAddressOverride = 0xFFFF_FC00_0000_0000
+        mixedSegmentsConfiguration.headerFileType = UInt32(MH_PRELOAD)
+        mixedSegmentsConfiguration.includeChainFixupsSection = false
+
+        let mixedSegmentsData = Self.make64BitFixture(configuration: mixedSegmentsConfiguration)
+        let mixedSegmentsURL = try writeTemporaryFixture(mixedSegmentsData, prefix: "HighHalf22BitMixedSegments")
+        let mixedSegmentsFile = try MachOFile(url: mixedSegmentsURL)
+        XCTAssertEqual(mixedSegmentsFile.stripPointerTags(of: 0xA280_0000_0000_0000), 0xFFFF_FC00_0000_0000)
+        XCTAssertEqual(mixedSegmentsFile.fileOffset(of: 0xA280_0000_0000_0000), Self.dataFileOffset)
+        try withMachOImage(from: mixedSegmentsData) { mixedSegmentsImage in
+            XCTAssertEqual(mixedSegmentsImage.stripPointerTags(of: 0xA280_0000_0000_0000), 0xFFFF_FC00_0000_0000)
+        }
+    }
+
+    func testHighHalfCanonicalMaskPreservesMacOS17BitIOS25BitOtherWidthsAndUserland() throws {
+        // 1. macOS arm64e kernel (segments at 0xFFFF_FE00_... with 23 leading 1-bits,
+        //    but T1SZ_BOOT == 17 -> canonical mask must remain 0xFFFF_8000_0000_0000).
+        let macOSTextAddress: UInt64 = 0xFFFF_FE00_0700_4000
+        var macOSConfiguration = SectionFixtureConfiguration()
+        macOSConfiguration.textAddress = macOSTextAddress
+        macOSConfiguration.includeChainFixupsSection = false
+        let macOSData = Self.make64BitFixture(configuration: macOSConfiguration)
+        let macOSURL = try writeTemporaryFixture(macOSData, prefix: "HighHalfMacOS17Bit")
+        let macOSFile = try MachOFile(url: macOSURL)
+
+        func verifyMacOS17Bit<MachO: MachORepresentable>(in machO: MachO) {
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_7E00_0700_4000), macOSTextAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_7E00_0700_4000), macOSTextAddress)
+            // Canonical 47-bit addresses below 0xFFFF_FE00_0000_0000 must NOT have bits 41...46 forced to 1.
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_8000_1234_5678), 0xFFFF_8000_1234_5678)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0000_1234_5678), 0xFFFF_8000_1234_5678)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_ED00_0000_1000), 0xFFFF_ED00_0000_1000)
+        }
+
+        verifyMacOS17Bit(in: macOSFile)
+        XCTAssertNil(macOSFile.fileOffset(of: 0xFFFF_8000_0700_4000))
+        try withMachOImage(from: macOSData) { verifyMacOS17Bit(in: $0) }
+
+        // 2. iOS arm64e kernel (segments at 0xFFFF_FFF0_... with 28 leading 1-bits,
+        //    clamped to T1SZ_BOOT == 25 -> canonical mask 0xFFFF_FF80_0000_0000).
+        let iosTextAddress: UInt64 = 0xFFFF_FFF0_0700_4000
+        var iosConfiguration = SectionFixtureConfiguration()
+        iosConfiguration.textAddress = iosTextAddress
+        iosConfiguration.includeChainFixupsSection = false
+        let iosData = Self.make64BitFixture(configuration: iosConfiguration)
+        let iosURL = try writeTemporaryFixture(iosData, prefix: "HighHalfIOS25Bit")
+        let iosFile = try MachOFile(url: iosURL)
+
+        func verifyIOS25Bit<MachO: MachORepresentable>(in machO: MachO) {
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0070_0700_4000), iosTextAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_AA70_0700_4000), iosTextAddress)
+            // Canonical 39-bit addresses below 0xFFFF_FFF0_0000_0000 must NOT have bits 36...38 forced to 1.
+            XCTAssertEqual(machO.stripPointerTags(of: 0xFFFF_FF80_1234_5678), 0xFFFF_FF80_1234_5678)
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0000_1234_5678), 0xFFFF_FF80_1234_5678)
+        }
+
+        verifyIOS25Bit(in: iosFile)
+        XCTAssertNil(iosFile.fileOffset(of: 0xFFFF_FF80_0700_4000))
+        try withMachOImage(from: iosData) { verifyIOS25Bit(in: $0) }
+
+        // 3. Generalized 16-bit (48-bit VA) and 24-bit (40-bit VA) high-half prefixes.
+        var fortyEightBitConfiguration = SectionFixtureConfiguration()
+        fortyEightBitConfiguration.textAddress = 0xFFFF_0000_0000_4000
+        fortyEightBitConfiguration.includeChainFixupsSection = false
+        let fortyEightBitData = Self.make64BitFixture(configuration: fortyEightBitConfiguration)
+        let fortyEightBitURL = try writeTemporaryFixture(fortyEightBitData, prefix: "HighHalf16Bit")
+        let fortyEightBitFile = try MachOFile(url: fortyEightBitURL)
+        XCTAssertEqual(fortyEightBitFile.stripPointerTags(of: 0xA280_0000_0000_4000), 0xFFFF_0000_0000_4000)
+        XCTAssertEqual(fortyEightBitFile.fileOffset(of: 0xA280_0000_0000_4000), 0)
+
+        var fortyBitConfiguration = SectionFixtureConfiguration()
+        fortyBitConfiguration.textAddress = 0xFFFF_FF00_0000_4000
+        fortyBitConfiguration.includeChainFixupsSection = false
+        let fortyBitData = Self.make64BitFixture(configuration: fortyBitConfiguration)
+        let fortyBitURL = try writeTemporaryFixture(fortyBitData, prefix: "HighHalf24Bit")
+        let fortyBitFile = try MachOFile(url: fortyBitURL)
+        XCTAssertEqual(fortyBitFile.stripPointerTags(of: 0xA280_0000_0000_4000), 0xFFFF_FF00_0000_4000)
+        XCTAssertEqual(fortyBitFile.stripPointerTags(of: 0xA280_0080_0000_4000), 0xFFFF_FF80_0000_4000)
+        XCTAssertEqual(fortyBitFile.fileOffset(of: 0xA280_0000_0000_4000), 0)
+
+        // 4. Userland low-half 64-bit binary must keep stripping high PAC/tag bits instead of sign-extending.
+        var userlandConfiguration = SectionFixtureConfiguration()
+        userlandConfiguration.includeChainFixupsSection = false
+        let userlandData = Self.make64BitFixture(configuration: userlandConfiguration)
+        let userlandURL = try writeTemporaryFixture(userlandData, prefix: "LowHalfUserland")
+        let userlandFile = try MachOFile(url: userlandURL)
+
+        func verifyUserland<MachO: MachORepresentable>(in machO: MachO) {
+            XCTAssertEqual(machO.stripPointerTags(of: 0xA280_0000_07FF_C000), Self.textVirtualMemoryAddress)
+            XCTAssertEqual(machO.stripPointerTags(of: 0x8000_0001_0000_4000), 0x0000_0001_0000_4000)
+        }
+
+        verifyUserland(in: userlandFile)
+        XCTAssertEqual(userlandFile.fileOffset(of: 0xA280_0000_07FF_C000), 0)
+        try withMachOImage(from: userlandData) { verifyUserland(in: $0) }
     }
 }
