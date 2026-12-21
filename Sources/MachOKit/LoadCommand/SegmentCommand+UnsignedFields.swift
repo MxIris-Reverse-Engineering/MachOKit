@@ -8,7 +8,7 @@ import Foundation
 
 extension SegmentCommandProtocol {
     /// `vmaddr` as the load command stores it.
-    var unsignedVirtualMemoryAddress: UInt64 {
+    public var unsignedVirtualMemoryAddress: UInt64 {
         switch self {
         case let segment as SegmentCommand64:
             segment.layout.vmaddr
@@ -20,7 +20,7 @@ extension SegmentCommandProtocol {
     }
 
     /// `vmsize` as the load command stores it.
-    var unsignedVirtualMemorySize: UInt64 {
+    public var unsignedVirtualMemorySize: UInt64 {
         switch self {
         case let segment as SegmentCommand64:
             segment.layout.vmsize
@@ -30,11 +30,35 @@ extension SegmentCommandProtocol {
             UInt64(bitPattern: Int64(virtualMemorySize))
         }
     }
+
+    /// `fileoff` as the load command stores it.
+    public var unsignedFileOffset: UInt64 {
+        switch self {
+        case let segment as SegmentCommand64:
+            segment.layout.fileoff
+        case let segment as SegmentCommand:
+            UInt64(segment.layout.fileoff)
+        default:
+            UInt64(bitPattern: Int64(fileOffset))
+        }
+    }
+
+    /// `filesize` as the load command stores it.
+    public var unsignedFileSize: UInt64 {
+        switch self {
+        case let segment as SegmentCommand64:
+            segment.layout.filesize
+        case let segment as SegmentCommand:
+            UInt64(segment.layout.filesize)
+        default:
+            UInt64(bitPattern: Int64(fileSize))
+        }
+    }
 }
 
 extension SectionProtocol {
     /// `addr` as the section header stores it.
-    var unsignedAddress: UInt64 {
+    public var unsignedAddress: UInt64 {
         switch self {
         case let section as Section64:
             section.layout.addr
@@ -42,6 +66,30 @@ extension SectionProtocol {
             UInt64(section.layout.addr)
         default:
             UInt64(bitPattern: Int64(address))
+        }
+    }
+
+    /// `size` as the section header stores it.
+    public var unsignedSize: UInt64 {
+        switch self {
+        case let section as Section64:
+            section.layout.size
+        case let section as Section:
+            UInt64(section.layout.size)
+        default:
+            UInt64(bitPattern: Int64(size))
+        }
+    }
+
+    /// `offset` as the section header stores it.
+    public var unsignedOffset: UInt64 {
+        switch self {
+        case let section as Section64:
+            UInt64(section.layout.offset)
+        case let section as Section:
+            UInt64(section.layout.offset)
+        default:
+            UInt64(bitPattern: Int64(offset))
         }
     }
 }

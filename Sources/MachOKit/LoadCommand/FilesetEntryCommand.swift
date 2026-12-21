@@ -24,8 +24,18 @@ extension FilesetEntryCommand {
         numericCast(layout.vmaddr)
     }
 
+    /// `vmaddr` as the load command stores it, without trapping above `Int.max`.
+    public var unsignedVirtualMemoryAddress: UInt64 {
+        layout.vmaddr
+    }
+
     public var fileOffset: Int {
         numericCast(layout.fileoff)
+    }
+
+    /// `fileoff` as the load command stores it.
+    public var unsignedFileOffset: UInt64 {
+        layout.fileoff
     }
 }
 

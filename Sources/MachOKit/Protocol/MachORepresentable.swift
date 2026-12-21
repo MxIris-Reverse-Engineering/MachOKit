@@ -1038,7 +1038,35 @@ extension MachORepresentable {
         }
     }
 
+    /// Canonical high-bit mask for high-half kernel address spaces (`nil` for
+    /// userland binaries). Adapts to both macOS (`T1SZ_BOOT == 17`, bits
+    /// 47...63 set -> `0xFFFF_8000_0000_0000`) and iOS (`T1SZ_BOOT == 25`,
+    /// bits 39...63 set -> `0xFFFF_FF80_0000_0000`).
+    private var highHalfCanonicalMask: UInt64? {
+        guard is64Bit else { return nil }
+        var minimumHighAddress: UInt64?
+        for segment in segments64 where segment.layout.vmaddr >= 0xFFFF_0000_0000_0000 {
+            minimumHighAddress = min(minimumHighAddress ?? segment.layout.vmaddr, segment.layout.vmaddr)
+        }
+        guard let minimumHighAddress else {
+            return header.fileType == .fileset ? 0xFFFF_8000_0000_0000 : nil
+        }
+        if minimumHighAddress >= 0xFFFF_FF80_0000_0000 {
+            return 0xFFFF_FF80_0000_0000
+        }
+        return 0xFFFF_8000_0000_0000
+    }
+
     public func stripPointerTags(of rawVMAddr: UInt64) -> UInt64 {
+        if let highHalfCanonicalMask {
+            // Signed arm64e kernel pointers carry bit 55 == 1; always restore
+            // the canonical high bits (even if bits 48..63 happen to be 0xFFFF
+            // while bit 47 or iOS bits 39..46 carry PAC zeros).
+            if (rawVMAddr & (UInt64(1) << 55)) != 0 {
+                return rawVMAddr | highHalfCanonicalMask
+            }
+            return rawVMAddr
+        }
         var vmaddr = rawVMAddr
         if let vmaddrMask {
             vmaddr &= vmaddrMask // PAC & objc tagged pointer

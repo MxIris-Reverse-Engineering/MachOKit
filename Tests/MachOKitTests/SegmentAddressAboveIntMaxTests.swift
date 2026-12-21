@@ -1,5 +1,5 @@
 import XCTest
-@testable import MachOKit
+@_spi(Support) @testable import MachOKit
 
 /// A kernel's segments sit above 2^63: the x86_64 kernel's `__TEXT` starts
 /// at 0xffffff8000200000. `virtualMemoryAddress` and `Section.address` widen
@@ -122,13 +122,26 @@ final class SegmentAddressAboveIntMaxTests: XCTestCase {
         XCTAssertEqual(machO.symbols.map(\.name), [Self.symbolName])
     }
 
-    /// `fileOffset(of:)` walks the segments, which trapped on the first one.
-    /// It strips pointer tags from the address before the walk, so a kernel
-    /// address does not come back as its own file offset; this only checks
-    /// that the walk itself reads the segments.
+    /// `fileOffset(of:)` preserves high-half kernel addresses instead of
+    /// stripping their top bits with a userland mask, and maps the section's
+    /// virtual address back to its exact file offset.
     func testMappingAnAddressWalksSegmentsAboveIntMax() throws {
         let machO = try makeFile()
-        XCTAssertNotNil(machO.fileOffset(of: Self.textSectionAddress))
+        XCTAssertEqual(machO.fileOffset(of: Self.textSectionAddress), UInt64(Self.textSectionFileOffset))
+        XCTAssertEqual(machO.stripPointerTags(of: Self.textSectionAddress), Self.textSectionAddress)
+        XCTAssertTrue(machO.contains(unslidAddress: Self.textSectionAddress))
+    }
+
+    func testHighHalfSectionDataAndSegmentRangesDoNotTrap() throws {
+        let machO = try makeFile()
+        let text = try XCTUnwrap(machO.segments64.first { $0.segmentName == "__TEXT" })
+        XCTAssertEqual(text.virtualMemoryRange, Self.textAddress ..< (Self.textAddress + 0x4000))
+        XCTAssertEqual(text.fileBackedVirtualMemoryRange, Self.textAddress ..< (Self.textAddress + Self.linkEditFileOffset))
+
+        let textSection = try XCTUnwrap(machO.sections64.first { $0.sectionName == "__text" })
+        XCTAssertEqual(textSection.unsignedAddress, Self.textSectionAddress)
+        XCTAssertEqual(textSection.unsignedSize, 0x10)
+        XCTAssertEqual(textSection.data(in: machO)?.count, 0x10)
     }
 
     func testTheSegmentAddressReadsInFullFromTheLayout() throws {
