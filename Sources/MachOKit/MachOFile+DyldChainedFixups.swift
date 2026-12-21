@@ -198,25 +198,32 @@ extension MachOFile.DyldChainedFixups {
     /// standalone arm64e kernels). Indexing `machO`'s segments by
     /// `startsInSegment.segmentIndex` matches dyld's
     /// `ChainedFixups::forEachFixupChainStartLocation`.
+    private func segmentFileRanges(
+        in machO: MachOFile
+    ) -> [(fileOffset: UInt64, fileSize: UInt64)] {
+        if machO.is64Bit {
+            machO.segments64.map { ($0.unsignedFileOffset, $0.unsignedFileSize) }
+        } else {
+            machO.segments32.map { ($0.unsignedFileOffset, $0.unsignedFileSize) }
+        }
+    }
+
     private func segmentFileRange(
         of startsInSegment: DyldChainedStartsInSegment,
         in machO: MachOFile
     ) -> (fileOffset: UInt64, fileSize: UInt64)? {
+        let targetIndex = startsInSegment.segmentIndex
+        guard targetIndex >= 0 else { return nil }
         if machO.is64Bit {
-            let segments = machO.segments64
-            guard segments.indices.contains(startsInSegment.segmentIndex) else {
-                return nil
+            for (index, segment) in machO.segments64.enumerated() where index == targetIndex {
+                return (segment.unsignedFileOffset, segment.unsignedFileSize)
             }
-            let segment = segments[startsInSegment.segmentIndex]
-            return (segment.unsignedFileOffset, segment.unsignedFileSize)
         } else {
-            let segments = machO.segments32
-            guard segments.indices.contains(startsInSegment.segmentIndex) else {
-                return nil
+            for (index, segment) in machO.segments32.enumerated() where index == targetIndex {
+                return (segment.unsignedFileOffset, segment.unsignedFileSize)
             }
-            let segment = segments[startsInSegment.segmentIndex]
-            return (segment.unsignedFileOffset, segment.unsignedFileSize)
         }
+        return nil
     }
 
     // https://github.com/apple-oss-distributions/dyld/blob/d1a0f6869ece370913a3f749617e457f3b4cd7c4/common/MachOLoaded.cpp#L884
@@ -303,6 +310,7 @@ extension MachOFile.DyldChainedFixups {
         in machO: MachOFile
     ) -> [DyldChainedFixupPointer] {
         guard !fileRange.isEmpty, let startsInImage else { return [] }
+        let segmentRanges = segmentFileRanges(in: machO)
         var matchingPointers: [DyldChainedFixupPointer] = []
 
         for startsInSegment in startsInSegments(of: startsInImage) {
@@ -311,8 +319,11 @@ extension MachOFile.DyldChainedFixups {
             guard pageSize > 0,
                   pageCount > 0,
                   let pointerFormat = startsInSegment.pointerFormat,
-                  let segmentRange = segmentFileRange(of: startsInSegment, in: machO),
-                  segmentRange.fileSize > 0 else {
+                  segmentRanges.indices.contains(startsInSegment.segmentIndex) else {
+                continue
+            }
+            let segmentRange = segmentRanges[startsInSegment.segmentIndex]
+            guard segmentRange.fileSize > 0 else {
                 continue
             }
 
@@ -450,12 +461,16 @@ extension MachOFile.DyldChainedFixups {
 extension MachOFile.DyldChainedFixups {
     public func pointer(for offset: UInt64, in machO: MachOFile) -> DyldChainedFixupPointer? {
         guard let startsInImage = startsInImage else { return nil }
+        let segmentRanges = segmentFileRanges(in: machO)
         var matched: (startsInSegment: DyldChainedStartsInSegment, fileOffset: UInt64, effectiveLength: UInt64)?
         for candidate in startsInSegments(of: startsInImage) {
             guard candidate.page_size > 0,
                   candidate.page_count > 0,
-                  let segmentRange = segmentFileRange(of: candidate, in: machO),
-                  segmentRange.fileSize > 0 else {
+                  segmentRanges.indices.contains(candidate.segmentIndex) else {
+                continue
+            }
+            let segmentRange = segmentRanges[candidate.segmentIndex]
+            guard segmentRange.fileSize > 0 else {
                 continue
             }
             let (pagesByteCount, pagesByteOverflow) = UInt64(candidate.page_size)
