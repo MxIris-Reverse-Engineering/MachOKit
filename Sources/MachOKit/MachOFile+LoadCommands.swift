@@ -45,30 +45,42 @@ extension MachOFile.LoadCommands {
             self.isSwapped = isSwapped
         }
 
+        /// The next command MachOKit has a case for.
+        ///
+        /// A command with an unknown `cmd` is skipped, since its `cmdsize`
+        /// still leads to the one behind it. The walk ends at a command that
+        /// declares fewer bytes than its own header, or that does not fit in
+        /// what is left of `data`.
         public mutating func next() -> Element? {
-            guard nextOffset < data.count else {
-                return nil
-            }
-            guard nextIndex < numberOfCommands else {
-                return nil
-            }
+            data.withUnsafeBytes { buffer in
+                guard let baseAddress = buffer.baseAddress else { return nil }
 
-            return data.withUnsafeBytes {
-                guard let baseAddress = $0.baseAddress else { return nil }
+                while nextIndex < numberOfCommands {
+                    let remainingSize = buffer.count - nextOffset
+                    guard remainingSize >= MemoryLayout<load_command>.size else {
+                        return nil
+                    }
 
-                let ptr = UnsafeMutableRawPointer(mutating: baseAddress.advanced(by: nextOffset))
-                    .assumingMemoryBound(to: load_command.self)
+                    let pointer = baseAddress.advanced(by: nextOffset)
+                        .assumingMemoryBound(to: load_command.self)
+                    let commandSize = Int(
+                        isSwapped ? pointer.pointee.cmdsize.byteSwapped : pointer.pointee.cmdsize
+                    )
+                    guard commandSize >= MemoryLayout<load_command>.size,
+                          commandSize <= remainingSize else {
+                        return nil
+                    }
 
-                var next = LoadCommand.convert(UnsafePointer(ptr), offset: nextOffset)
+                    let command = LoadCommand.convert(pointer, offset: nextOffset)
 
-                if isSwapped {
-                    next = next?.swapped()
+                    nextOffset += commandSize
+                    nextIndex += 1
+
+                    if let command {
+                        return isSwapped ? command.swapped() : command
+                    }
                 }
-
-                nextOffset += Int(isSwapped ? ptr.pointee.cmdsize.byteSwapped : ptr.pointee.cmdsize)
-                nextIndex += 1
-
-                return next
+                return nil
             }
         }
     }

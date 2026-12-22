@@ -40,19 +40,30 @@ extension MachOImage.LoadCommands {
             self.numberOfCommands = numberOfCommands
         }
 
+        /// The next command MachOKit has a case for.
+        ///
+        /// A command with an unknown `cmd` is skipped, since its `cmdsize`
+        /// still leads to the one behind it. The walk ends at a command that
+        /// declares fewer bytes than its own header.
         public mutating func next() -> Element? {
-            guard nextIndex < numberOfCommands else {
-                return nil
-            }
-            let ptr = start.advanced(by: nextOffset)
-                .assumingMemoryBound(to: load_command.self)
+            while nextIndex < numberOfCommands {
+                let pointer = start.advanced(by: nextOffset)
+                    .assumingMemoryBound(to: load_command.self)
+                let commandSize = Int(pointer.pointee.cmdsize)
+                guard commandSize >= MemoryLayout<load_command>.size else {
+                    return nil
+                }
 
-            defer {
-                nextOffset += numericCast(ptr.pointee.cmdsize)
+                let command = LoadCommand.convert(pointer, offset: nextOffset)
+
+                nextOffset += commandSize
                 nextIndex += 1
-            }
 
-            return LoadCommand.convert(ptr, offset: nextOffset)
+                if let command {
+                    return command
+                }
+            }
+            return nil
         }
     }
 }
