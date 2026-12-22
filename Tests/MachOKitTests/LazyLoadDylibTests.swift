@@ -331,36 +331,3 @@ final class LazyLoadDylibTests: XCTestCase {
         return data
     }
 }
-
-// Stands in for the reads with a maximum length until MachOKit has them: reads
-// the whole string and cuts it, as a caller has to today.
-extension LazyLoadDylib {
-    struct BoundedString {
-        let string: String
-        let isTruncated: Bool
-
-        init?(_ string: String?, maximumLength: Int) {
-            guard let string else { return nil }
-            isTruncated = string.utf8.count > maximumLength
-            self.string = isTruncated
-                ? String(string[..<string.utf8.index(string.startIndex, offsetBy: max(maximumLength, 0))])
-                : string
-        }
-    }
-
-    func loadPath(in machO: MachOFile, maximumLength: Int) -> BoundedString? {
-        .init(loadPath(in: machO), maximumLength: maximumLength)
-    }
-
-    func loadPath(in machO: MachOImage, maximumLength: Int) -> BoundedString? {
-        .init(loadPath(in: machO), maximumLength: maximumLength)
-    }
-
-    func symbolName(at offset: Int, in machO: MachOFile, maximumLength: Int) -> BoundedString? {
-        .init(symbolName(at: offset, in: machO), maximumLength: maximumLength)
-    }
-
-    func symbolName(at offset: Int, in machO: MachOImage, maximumLength: Int) -> BoundedString? {
-        .init(symbolName(at: offset, in: machO), maximumLength: maximumLength)
-    }
-}
