@@ -50,6 +50,17 @@ final class DyldCacheLocalSymbolsEntryFormatTests: XCTestCase {
         XCTAssertEqual(info.entries(in: cache).map(\.nlistCount), [5, 7, 9])
     }
 
+    /// A download or a copy cut short leaves one: `DyldCache.symbolCache` opens
+    /// whatever lies beside the cache.
+    func testAFileTooShortForAHeaderIsRefused() throws {
+        for byteCount in [0, 16, 0x100] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("dyld_shared_cache_\(UUID().uuidString)")
+            try Data(count: byteCount).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            XCTAssertThrowsError(try DyldCache(url: url), "\(byteCount) bytes")
+        }
+    }
+
     // MARK: - Archived caches
 
     /// Read in the wrong layout, the entries neither follow on from one

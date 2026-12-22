@@ -98,8 +98,8 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
             for: fileHandle
         )
 
-        // read header
-        self.header = try! fileHandle.read(
+        // read header, which a file cut short does not hold
+        self.header = try fileHandle.read(
             offset: 0
         )
 
