@@ -585,18 +585,91 @@ extension MachOFile {
 
 extension MachOFile {
     public var dyldChainedFixups: DyldChainedFixups? {
-        guard let info = loadCommands.dyldChainedFixups else {
+        if let chainedFixupsCommand = loadCommands.dyldChainedFixups {
+            guard let fileSlice = _fileSliceForLinkEditData(
+                offset: numericCast(chainedFixupsCommand.dataoff),
+                length: numericCast(chainedFixupsCommand.datasize)
+            ) else { return nil }
+
+            return .init(
+                fileSlice: fileSlice,
+                isSwapped: isSwapped
+            )
+        }
+        return _sectionChainedFixups()
+    }
+
+    private func _sectionChainedFixups() -> DyldChainedFixups? {
+        guard !isLoadedFromDyldCache,
+              !header.isInDyldCache,
+              !isLoadedFromFileset,
+              header.fileType != .fileset else {
             return nil
         }
-        guard let fileSlice = _fileSliceForLinkEditData(
-            offset: numericCast(info.dataoff),
-            length: numericCast(info.datasize)
-        ) else { return nil }
+        if is64Bit {
+            guard let textSegment = loadCommands.text64,
+                  let section = textSegment.sections(in: self).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        } else {
+            guard let textSegment = loadCommands.text,
+                  let section = textSegment.sections(in: self).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        }
+    }
 
+    private func _sectionChainedFixups<TextSegment: SegmentCommandProtocol, CandidateSection: SectionProtocol>(
+        in textSegment: TextSegment,
+        section: CandidateSection
+    ) -> DyldChainedFixups? {
+        let sectionOffset = section.unsignedOffset
+        let sectionSize = section.unsignedSize
+        let minimumSectionOffset = UInt64(headerSize) + UInt64(header.layout.sizeofcmds)
+        guard !Self._isZerofillSection(section),
+              sectionOffset >= minimumSectionOffset,
+              sectionSize >= UInt64(DyldChainedFixupsHeader.layoutSize),
+              let byteCount = Int(exactly: sectionSize),
+              let sectionFileOffset = Int(exactly: sectionOffset) else {
+            return nil
+        }
+        let (sectionEnd, sectionEndOverflow) = sectionOffset.addingReportingOverflow(sectionSize)
+        guard !sectionEndOverflow,
+              let segmentFileRange = textSegment.fileRange,
+              segmentFileRange.lowerBound <= sectionOffset,
+              sectionEnd <= segmentFileRange.upperBound else {
+            return nil
+        }
+        let (fileOffset, fileOffsetOverflow) = headerStartOffset.addingReportingOverflow(sectionFileOffset)
+        guard !fileOffsetOverflow,
+              fileOffset >= 0,
+              fileOffset <= fileHandle.size,
+              byteCount <= fileHandle.size - fileOffset,
+              let fileSlice = try? fileHandle.fileSlice(
+                offset: fileOffset,
+                length: byteCount
+              ) else {
+            return nil
+        }
         return .init(
             fileSlice: fileSlice,
             isSwapped: isSwapped
         )
+    }
+
+    private static func _isZerofillSection<CandidateSection: SectionProtocol>(_ section: CandidateSection) -> Bool {
+        switch section.flags.type {
+        case .zerofill, .gb_zerofill, .thread_local_zerofill:
+            return true
+        default:
+            return false
+        }
     }
 }
 

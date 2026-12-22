@@ -650,26 +650,103 @@ extension MachOImage {
 
 extension MachOImage {
     public var dyldChainedFixups: DyldChainedFixups? {
-        guard let vmaddrSlide,
-              let chainedFixups = loadCommands.dyldChainedFixups,
-              chainedFixups.datasize > 0 else {
+        if let chainedFixupsCommand = loadCommands.dyldChainedFixups {
+            guard let vmaddrSlide,
+                  chainedFixupsCommand.datasize > 0 else {
+                return nil
+            }
+
+            if let linkedit = loadCommands.linkedit64 {
+                return .init(
+                    dyldChainedFixups: chainedFixupsCommand.layout,
+                    linkedit: linkedit,
+                    vmaddrSlide: vmaddrSlide
+                )
+            } else if let linkedit = loadCommands.linkedit {
+                return .init(
+                    dyldChainedFixups: chainedFixupsCommand.layout,
+                    linkedit: linkedit,
+                    vmaddrSlide: vmaddrSlide
+                )
+            }
             return nil
         }
+        return _sectionChainedFixups()
+    }
 
-        if let linkedit = loadCommands.linkedit64 {
-            return .init(
-                dyldChainedFixups: chainedFixups.layout,
-                linkedit: linkedit,
-                vmaddrSlide: vmaddrSlide
-            )
-        } else if let linkedit = loadCommands.linkedit {
-            return .init(
-                dyldChainedFixups: chainedFixups.layout,
-                linkedit: linkedit,
-                vmaddrSlide: vmaddrSlide
-            )
+    private func _sectionChainedFixups() -> DyldChainedFixups? {
+        guard !header.isInDyldCache,
+              header.fileType != .fileset else {
+            return nil
         }
-        return nil
+        if is64Bit {
+            guard let textSegment = loadCommands.text64,
+                  let section = textSegment.sections(cmdsStart: cmdsStartPtr).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        } else {
+            guard let textSegment = loadCommands.text,
+                  let section = textSegment.sections(cmdsStart: cmdsStartPtr).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        }
+    }
+
+    private func _sectionChainedFixups<TextSegment: SegmentCommandProtocol, CandidateSection: SectionProtocol>(
+        in textSegment: TextSegment,
+        section: CandidateSection
+    ) -> DyldChainedFixups? {
+        let sectionAddress = section.unsignedAddress
+        let sectionSize = section.unsignedSize
+        guard textSegment.unsignedFileOffset == 0,
+              !Self._isZerofillSection(section),
+              sectionSize >= UInt64(DyldChainedFixupsHeader.layoutSize),
+              let byteCount = Int(exactly: sectionSize) else {
+            return nil
+        }
+        let (sectionAddressEnd, addressEndOverflow) = sectionAddress.addingReportingOverflow(sectionSize)
+        guard !addressEndOverflow,
+              let virtualMemoryRange = textSegment.virtualMemoryRange,
+              let fileBackedVirtualMemoryRange = textSegment.fileBackedVirtualMemoryRange,
+              virtualMemoryRange.lowerBound <= sectionAddress,
+              sectionAddressEnd <= virtualMemoryRange.upperBound,
+              fileBackedVirtualMemoryRange.lowerBound <= sectionAddress,
+              sectionAddressEnd <= fileBackedVirtualMemoryRange.upperBound else {
+            return nil
+        }
+        let offsetInSegment = sectionAddress - textSegment.unsignedVirtualMemoryAddress
+        let minimumSectionOffset = UInt64(headerSize) + UInt64(header.layout.sizeofcmds)
+        guard offsetInSegment >= minimumSectionOffset,
+              let offsetInSegmentAddress = UInt(exactly: offsetInSegment),
+              let byteCountAddress = UInt(exactly: byteCount) else {
+            return nil
+        }
+        let (startAddress, startOverflow) = UInt(bitPattern: ptr).addingReportingOverflow(offsetInSegmentAddress)
+        let (_, endOverflow) = startAddress.addingReportingOverflow(byteCountAddress)
+        guard !startOverflow,
+              !endOverflow,
+              let basePointer = UnsafePointer<UInt8>(bitPattern: startAddress) else {
+            return nil
+        }
+        return .init(
+            basePointer: basePointer,
+            dyldChainedFixupsSize: byteCount
+        )
+    }
+
+    private static func _isZerofillSection<CandidateSection: SectionProtocol>(_ section: CandidateSection) -> Bool {
+        switch section.flags.type {
+        case .zerofill, .gb_zerofill, .thread_local_zerofill:
+            return true
+        default:
+            return false
+        }
     }
 }
 
