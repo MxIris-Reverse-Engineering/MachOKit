@@ -70,12 +70,124 @@ final class LazyLoadDylibTests: XCTestCase {
         }
     }
 
+    /// The string of a payload is as long as the file says, and any number of
+    /// commands and symbols can name it: a reader that wants its first bytes
+    /// must not pay for all of it every time.
+    func testReadingTheStartOfALongStringDoesNotScanAllOfIt() throws {
+        let readCount = 8000
+        let secondsAllowed = 2.0
+        let start = "/" + String(repeating: "a", count: 1023)
+        let validString = Data(repeating: UInt8(ascii: "a"), count: 8 << 20)
+        for lastByte in [UInt8(ascii: "a"), 0xFF] {
+            let strings = Data("/".utf8) + validString + [lastByte, 0]
+            try withLazyDylib(strings: strings) { read, reader in
+                let startTime = ProcessInfo.processInfo.systemUptime
+                for _ in 0 ..< readCount {
+                    for string in read(1024) where string?.string != start || string?.isTruncated != true {
+                        return XCTFail("\(reader) read \(String(describing: string?.string.utf8.count)) bytes")
+                    }
+                    guard ProcessInfo.processInfo.systemUptime - startTime < secondsAllowed else {
+                        return XCTFail("\(reader) took over \(secondsAllowed) s, last byte \(lastByte)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testAStringIsCutAtTheMaximumLengthOnly() throws {
+        try withLazyDylib(strings: Data("/abc\0".utf8)) { read, reader in
+            for (maximumLength, expected, isTruncated) in [
+                (0, "", true), (3, "/ab", true), (4, "/abc", false), (5, "/abc", false), (.max, "/abc", false), (-1, "", true),
+            ] {
+                for string in read(maximumLength) {
+                    XCTAssertEqual(string?.string, expected, "\(reader), \(maximumLength)")
+                    XCTAssertEqual(string?.isTruncated, isTruncated, "\(reader), \(maximumLength)")
+                }
+            }
+        }
+    }
+
+    /// "\u{20AC}" takes three bytes and "\u{1F600}" four.
+    func testAStringIsCutBetweenCharacters() throws {
+        try withLazyDylib(strings: Data("/\u{20AC}\u{1F600}\0".utf8)) { read, reader in
+            for (maximumLength, expected) in [
+                (1, "/"), (2, "/"), (3, "/"), (4, "/\u{20AC}"), (7, "/\u{20AC}"), (8, "/\u{20AC}\u{1F600}"),
+            ] {
+                for string in read(maximumLength) {
+                    XCTAssertEqual(string?.string, expected, "\(reader), \(maximumLength)")
+                    XCTAssertEqual(string?.isTruncated, maximumLength < 8, "\(reader), \(maximumLength)")
+                }
+            }
+        }
+    }
+
+    func testAnInvalidStringIsNotReadAtItsStart() throws {
+        // Not UTF-8 at the third byte, then no terminator within the payload,
+        // then nothing but the inner bytes of characters.
+        for strings in [Data([0x2F, 0x61, 0xFF, 0x61, 0]), Data("/abc".utf8), Data(repeating: 0x80, count: 6) + [0]] {
+            try withLazyDylib(strings: strings) { read, reader in
+                for string in read(4) {
+                    XCTAssertNil(string, reader)
+                }
+            }
+        }
+        // What lies behind the maximum length is not looked at.
+        for strings in [Data([0x2F, 0x61, 0xFF, 0x61, 0]), Data("/abc".utf8)] {
+            try withLazyDylib(strings: strings) { read, reader in
+                for string in read(2) {
+                    XCTAssertEqual(string?.string, "/a", reader)
+                    XCTAssertEqual(string?.isTruncated, true, reader)
+                }
+            }
+        }
+    }
+
+    /// Hands over, for a file and for an image whose payload holds `strings`
+    /// behind its header, what reads the first of them with a maximum length:
+    /// as the load path, and as a symbol name.
+    private func withLazyDylib(
+        strings: Data,
+        check: (_ read: (Int) -> [LazyLoadDylib.BoundedString?], _ reader: String) throws -> Void
+    ) throws {
+        let data = makeFixture(commandCount: 1, strings: strings)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MachOKit-LazyLoad-\(UUID().uuidString)")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let stringOffset = LazyLoadDylib.layoutSize
+        let file = try MachOFile(url: url)
+        let fileDylib = try XCTUnwrap(file.lazyLoadDylibs.first)
+        try check({ maximumLength in
+            [
+                fileDylib.loadPath(in: file, maximumLength: maximumLength),
+                fileDylib.symbolName(at: stringOffset, in: file, maximumLength: maximumLength),
+            ]
+        }, "MachOFile")
+
+        try data.withUnsafeBytes { bytes in
+            let start = try XCTUnwrap(bytes.baseAddress)
+            let image = MachOImage(ptr: start.assumingMemoryBound(to: mach_header.self))
+            let imageDylib = try XCTUnwrap(image.lazyLoadDylibs.first)
+            try check({ maximumLength in
+                [
+                    imageDylib.loadPath(in: image, maximumLength: maximumLength),
+                    imageDylib.symbolName(at: stringOffset, in: image, maximumLength: maximumLength),
+                ]
+            }, "MachOImage")
+        }
+    }
+
     /// `__TEXT`, `commandCount` lazy load commands that share one payload,
     /// then `__LINKEDIT`. File and VM offsets match.
-    private func makeFixture(commandCount: Int) -> Data {
+    ///
+    /// - Parameter strings: What the payload holds behind its header, up to
+    ///   its end; "/a" and zeros if `nil`.
+    private func makeFixture(commandCount: Int, strings: Data? = nil) -> Data {
         let preferredLoadAddress: UInt64 = 0x1_0000_0000
         let linkeditOffset = 0x20000
-        let linkeditSize = 0x1000
+        let payloadSize = strings.map { LazyLoadDylib.layoutSize + $0.count } ?? 0x100
+        let linkeditSize = max(0x1000, payloadSize)
 
         func bytes<Value>(of value: Value) -> Data {
             withUnsafeBytes(of: value) { Data($0) }
@@ -96,7 +208,7 @@ final class LazyLoadDylibTests: XCTestCase {
         lazyCommand.cmd = UInt32(LC_LAZY_LOAD_DYLIB_INFO)
         lazyCommand.cmdsize = UInt32(MemoryLayout<linkedit_data_command>.size)
         lazyCommand.dataoff = UInt32(linkeditOffset)
-        lazyCommand.datasize = 0x100
+        lazyCommand.datasize = UInt32(payloadSize)
         let lazyCommandBytes = bytes(of: lazyCommand)
 
         var commands = segment("__TEXT", offset: 0, size: linkeditOffset)
@@ -118,7 +230,7 @@ final class LazyLoadDylibTests: XCTestCase {
         var data = bytes(of: header) + commands
         precondition(data.count <= linkeditOffset)
         data.append(Data(count: linkeditOffset - data.count))
-        data.append(bytes(of: payload) + Data("/a\0".utf8))
+        data.append(bytes(of: payload) + (strings ?? Data("/a\0".utf8)))
         data.append(Data(count: linkeditOffset + linkeditSize - data.count))
         return data
     }
@@ -217,5 +329,38 @@ final class LazyLoadDylibTests: XCTestCase {
             store(word, at: chainOffset + index * MemoryLayout<UInt64>.size)
         }
         return data
+    }
+}
+
+// Stands in for the reads with a maximum length until MachOKit has them: reads
+// the whole string and cuts it, as a caller has to today.
+extension LazyLoadDylib {
+    struct BoundedString {
+        let string: String
+        let isTruncated: Bool
+
+        init?(_ string: String?, maximumLength: Int) {
+            guard let string else { return nil }
+            isTruncated = string.utf8.count > maximumLength
+            self.string = isTruncated
+                ? String(string[..<string.utf8.index(string.startIndex, offsetBy: max(maximumLength, 0))])
+                : string
+        }
+    }
+
+    func loadPath(in machO: MachOFile, maximumLength: Int) -> BoundedString? {
+        .init(loadPath(in: machO), maximumLength: maximumLength)
+    }
+
+    func loadPath(in machO: MachOImage, maximumLength: Int) -> BoundedString? {
+        .init(loadPath(in: machO), maximumLength: maximumLength)
+    }
+
+    func symbolName(at offset: Int, in machO: MachOFile, maximumLength: Int) -> BoundedString? {
+        .init(symbolName(at: offset, in: machO), maximumLength: maximumLength)
+    }
+
+    func symbolName(at offset: Int, in machO: MachOImage, maximumLength: Int) -> BoundedString? {
+        .init(symbolName(at: offset, in: machO), maximumLength: maximumLength)
     }
 }
