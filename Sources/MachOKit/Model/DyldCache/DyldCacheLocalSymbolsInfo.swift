@@ -180,27 +180,25 @@ extension DyldCacheLocalSymbolsInfo {
 extension DyldCacheLocalSymbolsInfo {
     /// Determines whether the local symbols entry format is 64-bit.
     ///
-    /// This checks whether entries use the 64-bit layout based on the architecture
-    /// of the provided cache and the layout boundaries of the symbol entries.
-    ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// A cache whose main header has `symbolFileUUID` (iOS 15 on) lists its
+    /// images as `dyld_cache_local_symbols_entry_64`, an older one as
+    /// `dyld_cache_local_symbols_entry`. The architecture does not decide it:
+    /// the arm64e caches of iOS 13 and 14 have the 32-bit entries, and the
+    /// 32-bit caches of watchOS 8 and later the 64-bit ones.
     ///
     /// [dyld implementation](https://github.com/apple-oss-distributions/dyld/blob/637911768f664e38e7e50b4fbf17e303e14fdc01/framework/LegacyAPIShims.mm#L412)
     ///
     /// - Parameter cache: The cache used to evaluate the entry format.
     /// - Returns: `true` if the entries are in 64-bit format, otherwise `false`.
     public func is64BitEntryFormat(in cache: any DyldCacheRepresentable) -> Bool {
-        if cache.cpu.is64Bit { return true }
-        // WORKAROUND: 
-        let entriesSize = numericCast(layout.entriesCount) * DyldCacheLocalSymbolsEntry64.layoutSize
-        return layout.nlistOffset >= layout.entriesOffset + numericCast(entriesSize)
+        cache.mainCacheHeader.hasProperty(\.symbolFileUUID)
     }
 }
 
 extension DyldCacheLocalSymbolsInfo {
     /// Sequence of 64-bit architecture symbols entries
     ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// - Warning: From iOS 15 on, even caches for 32-bit architectures utilize the 64-bit entry format.
     ///
     /// - Parameter cache: DyldCache to which `self` belongs
     /// - Returns: Sequence of  symbols entries
@@ -232,7 +230,7 @@ extension DyldCacheLocalSymbolsInfo {
 extension DyldCacheLocalSymbolsInfo {
     /// Sequence of 64-bit architecture symbols entries
     ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// - Warning: From iOS 15 on, even caches for 32-bit architectures utilize the 64-bit entry format.
     ///
     /// - Parameter cache: DyldCache to which `self` belongs
     /// - Returns: Sequence of  symbols entries
@@ -244,7 +242,7 @@ extension DyldCacheLocalSymbolsInfo {
 
     /// Sequence of 32-bit architecture symbols entries
     ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// - Warning: From iOS 15 on, even caches for 32-bit architectures utilize the 64-bit entry format.
     ///
     /// - Parameter cache: DyldCache to which `self` belongs
     /// - Returns: Sequence of  symbols entries
@@ -315,7 +313,7 @@ extension DyldCacheLocalSymbolsInfo {
 extension DyldCacheLocalSymbolsInfo {
     /// Sequence of 64-bit architecture symbols entries
     ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// - Warning: From iOS 15 on, even caches for 32-bit architectures utilize the 64-bit entry format.
     ///
     /// - Parameter cache: DyldCache to which `self` belongs
     /// - Returns: Sequence of  symbols entries
@@ -335,7 +333,7 @@ extension DyldCacheLocalSymbolsInfo {
 
     /// Sequence of 32-bit architecture symbols entries
     ///
-    /// - Warning: In recent dyld caches, even those intended for 32-bit architectures utilize the 64-bit entry format.
+    /// - Warning: From iOS 15 on, even caches for 32-bit architectures utilize the 64-bit entry format.
     ///
     /// - Parameter cache: DyldCache to which `self` belongs
     /// - Returns: Sequence of  symbols entries
