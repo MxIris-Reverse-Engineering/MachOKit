@@ -56,8 +56,18 @@ extension DylibCommand {
 }
 
 extension DylibCommand {
+    /// A Boolean value that indicates whether the command is a
+    /// `dylib_use_command`, which holds flags between its versions and its path.
+    ///
+    /// The marker in place of the timestamp is not enough. As in dyld, the path
+    /// also has to follow the flags; otherwise the bytes at their place are
+    /// the path's, or belong to the next command.
+    ///
+    /// [dyld implementation](https://github.com/apple-oss-distributions/dyld/blob/dyld-1323.3/mach_o/Header.cpp#L1325)
     public var isDylibUseCommand: Bool {
         layout.dylib.timestamp == DYLIB_USE_MARKER
+            && Int(layout.dylib.name.offset) == DylibUseCommand.layoutSize
+            && Int(layout.cmdsize) >= DylibUseCommand.layoutSize
     }
 
     public func dylibUseCommand(in machO: MachOImage) -> DylibUseCommand? {

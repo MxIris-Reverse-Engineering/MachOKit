@@ -35,6 +35,9 @@ public class MachOFile: MachORepresentable {
     private let memoizedCache = MemoizedReference<DyldCache>()
     // The enclosing `MH_FILESET` Mach-O file when this image was opened from one.
     private let assembledFileset: MachOFile?
+    // The segments every read of link-edit data starts from. The header never
+    // changes, so the load commands are walked for them once.
+    private let memoizedLinkEditSegments = MemoizedReference<LinkEditSegments>()
 
     private var _fullCache: FullDyldCache? {
         memoizedFullCache.value
@@ -894,6 +897,22 @@ extension MachOFile {
 }
 
 extension MachOFile {
+    /// `__TEXT` and `__LINKEDIT`, either of which a damaged file can lack.
+    private struct LinkEditSegments {
+        let text: (any SegmentCommandProtocol)?
+        let linkedit: (any SegmentCommandProtocol)?
+    }
+
+    private var linkEditSegments: LinkEditSegments {
+        if let segments = memoizedLinkEditSegments.value { return segments }
+        return memoizedLinkEditSegments.publish(
+            .init(
+                text: loadCommands.text64 ?? loadCommands.text,
+                linkedit: loadCommands.linkedit64 ?? loadCommands.linkedit
+            )
+        )
+    }
+
     /// Returns a file slice for link-edit data described by a load command.
     ///
     /// For file-backed `MH_OBJECT` files, `__LINKEDIT` is not required.
@@ -923,10 +942,9 @@ extension MachOFile {
             return try? fileHandle.fileSlice(offset: fileOffset, length: length)
         }
 
-        let text: (any SegmentCommandProtocol)? = loadCommands.text64 ?? loadCommands.text
-        let linkedit: (any SegmentCommandProtocol)? = loadCommands.linkedit64 ?? loadCommands.linkedit
-
-        guard let text, let linkedit,
+        let segments = linkEditSegments
+        guard let text = segments.text,
+              let linkedit = segments.linkedit,
               let fileRange = linkedit.fileRange else {
             return nil
         }

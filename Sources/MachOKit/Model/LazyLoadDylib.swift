@@ -377,10 +377,16 @@ extension LazyLoadDylib {
         at offset: Int,
         in bytes: UnsafeRawBufferPointer
     ) -> String? {
-        guard offset >= 0, offset < bytes.count else { return nil }
-        let string = bytes[offset...]
-        guard let end = string.firstIndex(of: 0) else { return nil }
-        return String(bytes: string[..<end], encoding: .utf8)
+        guard offset >= 0, offset < bytes.count,
+              let start = bytes.baseAddress?.advanced(by: offset),
+              // A damaged payload can hold one string of its whole length.
+              let end = memchr(start, 0, bytes.count - offset) else {
+            return nil
+        }
+        return String(
+            bytes: UnsafeRawBufferPointer(start: start, count: UnsafeRawPointer(end) - start),
+            encoding: .utf8
+        )
     }
 }
 
