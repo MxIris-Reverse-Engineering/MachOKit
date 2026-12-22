@@ -37,6 +37,92 @@ final class LazyLoadDylibTests: XCTestCase {
         }
     }
 
+    /// A file can hold thousands of these commands, with `__LINKEDIT` behind
+    /// them. Looking that segment up again for each one took 4,000 walks over
+    /// 4,000 commands.
+    func testManyCommandsAreReadInOneWalk() throws {
+        let commandCount = 4000
+        let secondsAllowed = 2.0
+        let data = makeFixture(commandCount: commandCount)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MachOKit-LazyLoad-\(UUID().uuidString)")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let file = try MachOFile(url: url)
+        let fileStart = ProcessInfo.processInfo.systemUptime
+        let fileDylibs = file.lazyLoadDylibs
+        let filePaths = Set(fileDylibs.map { $0.loadPath(in: file) })
+        let fileSeconds = ProcessInfo.processInfo.systemUptime - fileStart
+        XCTAssertEqual(fileDylibs.count, commandCount)
+        XCTAssertEqual(filePaths, ["/a"])
+        XCTAssertLessThan(fileSeconds, secondsAllowed, "MachOFile")
+
+        try data.withUnsafeBytes { bytes in
+            let start = try XCTUnwrap(bytes.baseAddress)
+            let image = MachOImage(ptr: start.assumingMemoryBound(to: mach_header.self))
+            let imageStart = ProcessInfo.processInfo.systemUptime
+            let imageDylibs = image.lazyLoadDylibs
+            let imageSeconds = ProcessInfo.processInfo.systemUptime - imageStart
+            XCTAssertEqual(imageDylibs.count, commandCount)
+            XCTAssertEqual(imageDylibs.first?.loadPath(in: image), "/a")
+            XCTAssertLessThan(imageSeconds, secondsAllowed, "MachOImage")
+        }
+    }
+
+    /// `__TEXT`, `commandCount` lazy load commands that share one payload,
+    /// then `__LINKEDIT`. File and VM offsets match.
+    private func makeFixture(commandCount: Int) -> Data {
+        let preferredLoadAddress: UInt64 = 0x1_0000_0000
+        let linkeditOffset = 0x20000
+        let linkeditSize = 0x1000
+
+        func bytes<Value>(of value: Value) -> Data {
+            withUnsafeBytes(of: value) { Data($0) }
+        }
+        func segment(_ name: String, offset: Int, size: Int) -> Data {
+            var segment = segment_command_64()
+            segment.cmd = UInt32(LC_SEGMENT_64)
+            segment.cmdsize = UInt32(MemoryLayout<segment_command_64>.size)
+            withUnsafeMutableBytes(of: &segment.segname) { $0.copyBytes(from: name.utf8) }
+            segment.vmaddr = preferredLoadAddress + UInt64(offset)
+            segment.vmsize = UInt64(size)
+            segment.fileoff = UInt64(offset)
+            segment.filesize = UInt64(size)
+            return bytes(of: segment)
+        }
+
+        var lazyCommand = linkedit_data_command()
+        lazyCommand.cmd = UInt32(LC_LAZY_LOAD_DYLIB_INFO)
+        lazyCommand.cmdsize = UInt32(MemoryLayout<linkedit_data_command>.size)
+        lazyCommand.dataoff = UInt32(linkeditOffset)
+        lazyCommand.datasize = 0x100
+        let lazyCommandBytes = bytes(of: lazyCommand)
+
+        var commands = segment("__TEXT", offset: 0, size: linkeditOffset)
+        for _ in 0 ..< commandCount {
+            commands.append(lazyCommandBytes)
+        }
+        commands.append(segment("__LINKEDIT", offset: linkeditOffset, size: linkeditSize))
+
+        var header = mach_header_64()
+        header.magic = UInt32(MH_MAGIC_64)
+        header.cputype = CPU_TYPE_ARM64
+        header.filetype = UInt32(MH_DYLIB)
+        header.ncmds = UInt32(commandCount + 2)
+        header.sizeofcmds = UInt32(commands.count)
+
+        var payload = LazyLoadDylib.Layout()
+        payload.loadPathOffset = UInt32(MemoryLayout<LazyLoadDylib.Layout>.size)
+
+        var data = bytes(of: header) + commands
+        precondition(data.count <= linkeditOffset)
+        data.append(Data(count: linkeditOffset - data.count))
+        data.append(bytes(of: payload) + Data("/a\0".utf8))
+        data.append(Data(count: linkeditOffset + linkeditSize - data.count))
+        return data
+    }
+
     private func withFixups(
         words: [UInt64],
         symbolsCount: UInt32 = 1,

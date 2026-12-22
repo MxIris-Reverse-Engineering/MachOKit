@@ -180,4 +180,51 @@ final class LoadCommandIterationTests: XCTestCase {
             XCTAssertEqual(commands.map(\.type), [.uuid], "\(byteCount) bytes")
         }
     }
+
+    /// An image is not bounded by a buffer, only by the `sizeofcmds` of its
+    /// header. The bytes behind the commands hold a complete one, so a walk
+    /// that leaves them finds it instead of random memory.
+    private func commandsInImage(
+        _ commandBytes: [UInt8],
+        numberOfCommands: UInt32,
+        sizeOfCommands: Int
+    ) throws -> [LoadCommand] {
+        var header = mach_header_64()
+        header.magic = UInt32(MH_MAGIC_64)
+        header.cputype = CPU_TYPE_ARM64
+        header.filetype = UInt32(MH_DYLIB)
+        header.ncmds = numberOfCommands
+        header.sizeofcmds = UInt32(sizeOfCommands)
+        let imageBytes = withUnsafeBytes(of: header, Array.init) + commandBytes
+        return try imageBytes.withUnsafeBytes { buffer in
+            let start = try XCTUnwrap(buffer.baseAddress)
+            return Array(MachOImage(ptr: start.assumingMemoryBound(to: mach_header.self)).loadCommands)
+        }
+    }
+
+    func testTheWalkOfAnImageStaysInsideTheSizeOfItsCommands() throws {
+        let bytes = Self.uuidCommandBytes(byteOrder: .native)
+            + Self.uuidCommandBytes(byteOrder: .native)
+        for sizeOfCommands in [Self.uuidCommandSize, Self.uuidCommandSize + 4, Self.uuidCommandSize + 8] {
+            let commands = try commandsInImage(bytes, numberOfCommands: 2, sizeOfCommands: sizeOfCommands)
+            XCTAssertEqual(commands.map(\.type), [.uuid], "sizeofcmds \(sizeOfCommands)")
+        }
+        let commands = try commandsInImage(bytes, numberOfCommands: 2, sizeOfCommands: bytes.count)
+        XCTAssertEqual(commands.map(\.type), [.uuid, .uuid])
+    }
+
+    /// Skipping an unknown command follows its `cmdsize`, which can lead out
+    /// of the commands.
+    func testAnUnknownCommandCannotLeadTheWalkOfAnImageOutOfItsCommands() throws {
+        let unknownCommandSize = 32
+        let bytes = Self.uuidCommandBytes(byteOrder: .native)
+            + Self.commandBytes(Self.unknownCommand, byteCount: unknownCommandSize, byteOrder: .native)
+            + Self.sourceVersionCommandBytes(byteOrder: .native)
+        let commands = try commandsInImage(
+            bytes,
+            numberOfCommands: 3,
+            sizeOfCommands: Self.uuidCommandSize + unknownCommandSize - 8
+        )
+        XCTAssertEqual(commands.map(\.type), [.uuid])
+    }
 }
