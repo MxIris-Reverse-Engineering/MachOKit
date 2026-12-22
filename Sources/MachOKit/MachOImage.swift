@@ -66,7 +66,11 @@ public struct MachOImage: MachORepresentable {
             .advanced(
                 by: is64Bit ? MemoryLayout<mach_header_64>.size : MemoryLayout<mach_header>.size
             )
-        loadCommands = .init(start: start, numberOfCommands: Int(header.ncmds))
+        loadCommands = .init(
+            start: start,
+            numberOfCommands: Int(header.ncmds),
+            sizeOfCommands: Int(header.sizeofcmds)
+        )
     }
 }
 
@@ -753,11 +757,14 @@ extension MachOImage {
 extension MachOImage {
     /// Dylibs described by `LC_LAZY_LOAD_DYLIB_INFO` commands.
     public var lazyLoadDylibs: [LazyLoadDylib] {
-        loadCommands.lazyLoadDylibInfos.compactMap { command in
+        // Looked up once, not for each command: an image can hold thousands.
+        lazy var mapping = _linkEditMapping
+        return loadCommands.lazyLoadDylibInfos.compactMap { command in
             guard command.datasize >= UInt32(LazyLoadDylib.layoutSize),
                   let offset = Int(exactly: command.dataoff),
                   let size = Int(exactly: command.datasize),
-                  let start = _ptrForLinkEditData(fileOffset: offset, length: size) else {
+                  let mapping,
+                  let start = _ptrForLinkEditData(fileOffset: offset, length: size, in: mapping) else {
                 return nil
             }
             let bytes = UnsafeRawBufferPointer(
@@ -863,19 +870,39 @@ extension MachOImage {
 }
 
 extension MachOImage {
+    /// What locates link-edit data in memory. Finding it walks the load
+    /// commands, so a caller with several ranges asks for it once.
+    internal struct LinkEditMapping {
+        let linkedit: any SegmentCommandProtocol
+        let vmaddrSlide: Int
+    }
+
+    internal var _linkEditMapping: LinkEditMapping? {
+        let linkedit: (any SegmentCommandProtocol)? =
+        loadCommands.linkedit64 ?? loadCommands.linkedit
+        guard let linkedit, let vmaddrSlide else { return nil }
+        return .init(linkedit: linkedit, vmaddrSlide: vmaddrSlide)
+    }
+
     /// Resolves a file-offset range within the image's file-backed `__LINKEDIT`.
     /// Assumes the image's segment mappings are valid, as with other image reads.
     internal func _ptrForLinkEditData(
         fileOffset: Int,
         length: Int
     ) -> UnsafeRawPointer? {
-        guard fileOffset >= 0, length >= 0,
-              let vmaddrSlide else {
-            return nil
-        }
-        let linkedit: (any SegmentCommandProtocol)? =
-        loadCommands.linkedit64 ?? loadCommands.linkedit
-        guard let linkedit, let fileRange = linkedit.fileRange else { return nil }
+        guard let mapping = _linkEditMapping else { return nil }
+        return _ptrForLinkEditData(fileOffset: fileOffset, length: length, in: mapping)
+    }
+
+    internal func _ptrForLinkEditData(
+        fileOffset: Int,
+        length: Int,
+        in mapping: LinkEditMapping
+    ) -> UnsafeRawPointer? {
+        guard fileOffset >= 0, length >= 0 else { return nil }
+        let linkedit = mapping.linkedit
+        let vmaddrSlide = mapping.vmaddrSlide
+        guard let fileRange = linkedit.fileRange else { return nil }
 
         let (end, endOverflow) = fileOffset.addingReportingOverflow(length)
         guard !endOverflow,

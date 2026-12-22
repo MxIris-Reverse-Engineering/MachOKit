@@ -103,6 +103,7 @@ extension Stab: ReadableDescriptionConvertible {
         case .ssym: "Structure Element"
         case .so: "Source File Name"
         case .oso: "Object File Name"
+        case .lib: "Dynamic Library File Name"
         case .lsym: "Local Symbol"
         case .bincl: "Include File Begin"
         case .sol: "Included Source File Name"

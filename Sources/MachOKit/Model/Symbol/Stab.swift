@@ -37,6 +37,8 @@ public enum Stab: Sendable {
     case so
     /// N_OSO
     case oso
+    /// N_LIB
+    case lib
     /// N_LSYM
     case lsym
     /// N_BINCL
@@ -92,6 +94,7 @@ extension Stab: RawRepresentable {
         case RawValue(N_SSYM): self = .ssym
         case RawValue(N_SO): self = .so
         case RawValue(N_OSO): self = .oso
+        case RawValue(N_LIB): self = .lib
         case RawValue(N_LSYM): self = .lsym
         case RawValue(N_BINCL): self = .bincl
         case RawValue(N_SOL): self = .sol
@@ -129,6 +132,7 @@ extension Stab: RawRepresentable {
         case .ssym: RawValue(N_SSYM)
         case .so: RawValue(N_SO)
         case .oso: RawValue(N_OSO)
+        case .lib: RawValue(N_LIB)
         case .lsym: RawValue(N_LSYM)
         case .bincl: RawValue(N_BINCL)
         case .sol: RawValue(N_SOL)
@@ -167,6 +171,7 @@ extension Stab: CustomStringConvertible {
         case .ssym: "N_SSYM"
         case .so: "N_SO"
         case .oso: "N_OSO"
+        case .lib: "N_LIB"
         case .lsym: "N_LSYM"
         case .bincl: "N_BINCL"
         case .sol: "N_SOL"
