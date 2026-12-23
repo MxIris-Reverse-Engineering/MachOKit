@@ -24,13 +24,14 @@ public enum MachOKitError: LocalizedError, Sendable {
 /// - Parameter url: The file URL to read.
 /// - Returns: A parsed `File` representing either a Mach-O or fat binary.
 /// - Throws: `MachOKitError.invalidMagic` when the magic value is not recognized
-///           or the file is too short to hold one, `POSIXError` when the file
-///           cannot be mapped, as a pipe or a directory, or any error thrown
-///           while reading or parsing the file.
+///           or the file is too short to hold one, a `CocoaError` with the
+///           path when the file is not there or may not be read, `POSIXError`
+///           when it cannot be mapped, as a pipe or a directory, or any error
+///           thrown while reading or parsing the file.
 public func loadFromFile(url: URL) throws -> File {
     // Not a `FileHandle`: it raises an exception, which nothing in Swift can
     // catch, for a file it cannot seek in or read, such as a pipe.
-    let file = try MemoryMappedFile.open(url: url, isWritable: false)
+    let file = try MemoryMappedFile.openForReading(url: url)
 
     guard let magicRaw = try? file.read(offset: 0, as: UInt32.self),
           let magic = Magic(rawValue: magicRaw) else {

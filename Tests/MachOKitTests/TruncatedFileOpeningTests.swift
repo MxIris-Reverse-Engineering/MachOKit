@@ -162,6 +162,15 @@ final class TruncatedDyldCacheTests: XCTestCase {
         assertThrowsCorruptFile(at: cacheURL) { try FullDyldCache(url: cacheURL) }
     }
 
+    /// A small file of another kind is no damaged cache.
+    func testShortFileOfAnotherKindThrowsInvalidMagic() throws {
+        try Data("#!/bin/sh\n".utf8).write(to: cacheURL)
+
+        XCTAssertThrowsError(try DyldCache(url: cacheURL)) { error in
+            guard case .invalidMagic? = error as? MachOKitError else { return XCTFail("\(error)") }
+        }
+    }
+
     func testCacheCutBeforeItsMappingTableThrows() throws {
         try writeCache(cutAt: Layout.mappingTableOffset)
 
@@ -263,6 +272,30 @@ final class TruncatedDyldCacheTests: XCTestCase {
         }
     }
 
+    /// A copy rarely stops at a page boundary, and the next file cannot be
+    /// mapped at an address inside a page. Cut in its code signature, the file
+    /// opens by itself.
+    func testFileFollowedByAnotherThatEndsInsideAPageThrows() throws {
+        let cutByteCount = Layout.codeSignatureOffset + 100
+        let subCacheURL = try writeSplitCache(firstSubCacheCutAt: cutByteCount)
+
+        XCTAssertNoThrow(try DyldCache(url: subCacheURL))
+        assertThrowsCorruptFile(at: subCacheURL) { try FullDyldCache(url: cacheURL) }
+
+        try writeSplitCache()
+        try Self.makeCacheFile(subCacheSuffixes: Self.subCacheSuffixes).prefix(cutByteCount).write(to: cacheURL)
+        assertThrowsCorruptFile(at: cacheURL) { try FullDyldCache(url: cacheURL) }
+    }
+
+    /// Nothing is mapped after the last file.
+    func testLastFileMayEndInsideAPage() throws {
+        try writeSplitCache()
+        let lastSubCacheURL = URL(fileURLWithPath: cacheURL.path + Self.subCacheSuffixes[1])
+        try Self.makeCacheFile().prefix(Layout.codeSignatureOffset + 100).write(to: lastSubCacheURL)
+
+        XCTAssertEqual(try FullDyldCache(url: cacheURL).urls.count, 3)
+    }
+
     /// A cache has up to a hundred files; the error says which one is gone.
     func testMissingSubCacheThrowsAnErrorNamingIt() throws {
         let subCacheURL = try writeSplitCache()
@@ -287,11 +320,67 @@ final class TruncatedDyldCacheTests: XCTestCase {
 
     // MARK: - Ahead-of-time cache
 
+    /// Its header and three mappings, the first of them over the code
+    /// fragments, then the code signature.
+    private static let aotMappedByteCount = 0x4000
+    private static let aotCodeSignatureByteCount = 0x1000
+
+    private static func makeAotCacheFile() -> Data {
+        var bytes = Data(repeating: 0, count: aotMappedByteCount + aotCodeSignatureByteCount)
+        var header = aot_cache_header()
+        withUnsafeMutableBytes(of: &header.magic) { magic in
+            magic.copyBytes(from: "AotCache".utf8)
+        }
+        header.header_size = numericCast(AotCacheHeader.layoutSize + 3 * DyldCacheMappingInfo.layoutSize)
+        header.code_signature_offset = numericCast(aotMappedByteCount)
+        header.code_signature_size = numericCast(aotCodeSignatureByteCount)
+        withUnsafeBytes(of: header) { source in
+            bytes.replaceSubrange(0 ..< source.count, with: source)
+        }
+        var mapping = dyld_cache_mapping_info()
+        mapping.size = numericCast(aotMappedByteCount)
+        withUnsafeBytes(of: mapping) { source in
+            bytes.replaceSubrange(AotCacheHeader.layoutSize ..< AotCacheHeader.layoutSize + source.count, with: source)
+        }
+        return bytes
+    }
+
+    private func writeAotCache(cutAt byteCount: Int) throws -> URL {
+        let url = temporaryDirectory.appendingPathComponent("aot_shared_cache", isDirectory: false)
+        try Self.makeAotCacheFile().prefix(byteCount).write(to: url)
+        return url
+    }
+
+    func testWholeAotCacheOpens() throws {
+        let cache = try AotCache(url: try writeAotCache(cutAt: .max))
+
+        XCTAssertEqual(cache.mappingInfos.count, 3)
+        XCTAssertNotNil(cache.codeSign)
+        _ = cache.codeFragments
+    }
+
     func testAotCacheCutInsideItsHeaderThrows() throws {
-        let url = temporaryDirectory.appendingPathComponent("aot_shared_cache")
-        try Data("AotCache".utf8).write(to: url)
+        let url = try writeAotCache(cutAt: 8)
 
         assertThrowsCorruptFile(at: url) { try AotCache(url: url) }
+    }
+
+    func testAotCacheCutBeforeItsMappingsThrows() throws {
+        let url = try writeAotCache(cutAt: AotCacheHeader.layoutSize)
+
+        assertThrowsCorruptFile(at: url) { try AotCache(url: url) }
+    }
+
+    func testAotCacheCutInsideItsCodeFragmentsThrows() throws {
+        let url = try writeAotCache(cutAt: Self.aotMappedByteCount / 2)
+
+        assertThrowsCorruptFile(at: url) { try AotCache(url: url) }
+    }
+
+    func testAotCacheCutInsideItsCodeSignatureOpensWithoutOne() throws {
+        let url = try writeAotCache(cutAt: Self.aotMappedByteCount + Self.aotCodeSignatureByteCount / 2)
+
+        XCTAssertNil(try AotCache(url: url).codeSign)
     }
 }
 
@@ -391,6 +480,26 @@ final class UnreadableFileLoadingTests: XCTestCase {
             XCTAssertEqual((error as? POSIXError)?.code, .ESPIPE, "\(error)")
         }
         withExtendedLifetime(pipe) {}
+    }
+
+    func testMissingFileThrowsAnErrorNamingIt() throws {
+        let url = temporaryDirectory.appendingPathComponent("Missing")
+
+        XCTAssertThrowsError(try MachOKit.loadFromFile(url: url)) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoSuchFile, "\(error)")
+            XCTAssertEqual((error as? CocoaError)?.filePath, url.path, "\(error)")
+        }
+    }
+
+    func testFileWithoutReadPermissionThrowsAnErrorNamingIt() throws {
+        try XCTSkipIf(getuid() == 0, "root reads every file")
+        let url = try writeFile([0xCF, 0xFA, 0xED, 0xFE])
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+
+        XCTAssertThrowsError(try MachOKit.loadFromFile(url: url)) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoPermission, "\(error)")
+            XCTAssertEqual((error as? CocoaError)?.filePath, url.path, "\(error)")
+        }
     }
 
     func testDirectoryThrows() throws {

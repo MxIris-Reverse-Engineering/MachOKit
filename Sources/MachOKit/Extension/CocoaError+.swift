@@ -11,8 +11,13 @@ extension CocoaError {
         CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: url.path])
     }
 
-    /// The error for a file another one refers to that is not there.
+    /// The error for a file that is not there.
     static func missingFile(at url: URL) -> CocoaError {
         CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
+    }
+
+    /// The error for a file the process may not read.
+    static func unreadableFile(at url: URL) -> CocoaError {
+        CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: url.path])
     }
 }

@@ -181,21 +181,22 @@ extension DyldCache {
         url: URL
     ) throws -> DyldCacheHeader {
         guard fileHandle.size >= DyldCacheHeader.layoutSize else {
+            let magic = Data("dyld_".utf8)
+            let start = try fileHandle.readData(offset: 0, length: min(magic.count, fileHandle.size))
+            // Too short for a cache, a file of another kind is still not one.
+            guard magic.starts(with: start) else { throw MachOKitError.invalidMagic }
             throw CocoaError.corruptFile(at: url)
         }
         return try fileHandle.read(offset: 0)
     }
 
-    /// The header of the sub-cache file at `url`, checked like that of a cache
-    /// opened by itself.
-    static func readSubCacheHeader(at url: URL) throws -> DyldCacheHeader {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw CocoaError.missingFile(at: url)
-        }
-        let fileHandle = try File.open(url: url, isWritable: false)
+    /// The header and the size of the sub-cache file at `url`, checked like a
+    /// cache opened by itself.
+    static func readSubCacheFile(at url: URL) throws -> (header: DyldCacheHeader, size: Int) {
+        let fileHandle = try File.openForReading(url: url)
         let header = try readHeader(in: fileHandle, url: url)
         try checkContents(of: header, areIn: fileHandle, url: url)
-        return header
+        return (header, fileHandle.size)
     }
 
     /// Throws unless `fileHandle`, the file at `url`, holds what `header` says
