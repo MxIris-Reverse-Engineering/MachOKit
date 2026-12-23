@@ -84,6 +84,7 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
             urls: urls,
             isWritable: false
         )
+        fileHandle.closeDescriptorsAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
             for: fileHandle

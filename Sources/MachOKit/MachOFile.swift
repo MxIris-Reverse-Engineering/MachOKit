@@ -162,6 +162,7 @@ public class MachOFile: MachORepresentable {
             url: url,
             isWritable: false
         )
+        fileHandle.closeDescriptorAfterMapping()
         try self.init(
             url: url,
             imagePath: imagePath,
