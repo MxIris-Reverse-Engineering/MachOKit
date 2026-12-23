@@ -86,6 +86,9 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
 
     /// Load dyld cache.
     /// - Parameter url: url for dyld cache
+    /// - Throws: `MachOKitError` when the file is no dyld cache, or
+    ///   `CocoaError.fileReadCorruptFile`, with the file's path, when it ends
+    ///   before what its header says it holds — a copy that was cut off.
     /// - Important: Use ``init(subcacheUrl:mainCacheHeader:)`` to load sub cache
     public init(url: URL) throws {
         self.url = url
@@ -100,9 +103,7 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
         )
 
         // read header
-        self.header = try! fileHandle.read(
-            offset: 0
-        )
+        self.header = try DyldCache.readHeader(in: fileHandle, url: url)
 
         // check magic of header
         guard header.magic.starts(with: "dyld_") else {
@@ -113,6 +114,7 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
             throw MachOKitError.invalidCpuType
         }
         self.cpu = cpu
+        try DyldCache.checkContents(of: header, areIn: fileHandle, url: url)
         self.memoizedMainCache = MemoizedReference()
         self._mappingInfos = DyldCache.readMappingInfos(in: fileHandle, header: header)
         self._mappingAndSlideInfos = DyldCache.readMappingAndSlideInfos(in: fileHandle, header: header)
@@ -171,6 +173,88 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
 }
 
 extension DyldCache {
+    /// The header at the start of `fileHandle`, the file at `url`.
+    ///
+    /// Throws when the file is too short to hold one.
+    static func readHeader(
+        in fileHandle: File,
+        url: URL
+    ) throws -> DyldCacheHeader {
+        guard fileHandle.size >= DyldCacheHeader.layoutSize else {
+            throw CocoaError.corruptFile(at: url)
+        }
+        return try fileHandle.read(offset: 0)
+    }
+
+    /// The header of the sub-cache file at `url`, checked like that of a cache
+    /// opened by itself.
+    static func readSubCacheHeader(at url: URL) throws -> DyldCacheHeader {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw CocoaError.missingFile(at: url)
+        }
+        let fileHandle = try File.open(url: url, isWritable: false)
+        let header = try readHeader(in: fileHandle, url: url)
+        try checkContents(of: header, areIn: fileHandle, url: url)
+        return header
+    }
+
+    /// Throws unless `fileHandle`, the file at `url`, holds what `header` says
+    /// is in it: the tables read when a cache is opened, all that the file
+    /// maps, and its local symbols.
+    ///
+    /// Everything that reads a cache trusts its mappings, so a file cut off by
+    /// an interrupted copy has to be told here: a read past its end traps, and
+    /// as a sub-cache of a ``FullDyldCache`` it answers the bytes of the file
+    /// mapped after it. The code signature alone may be missing; only
+    /// ``codeSign`` reads it.
+    static func checkContents(
+        of header: DyldCacheHeader,
+        areIn fileHandle: File,
+        url: URL
+    ) throws {
+        func holds(_ region: (offset: UInt64, size: UInt64)) -> Bool {
+            let (end, overflow) = region.offset.addingReportingOverflow(region.size)
+            return region.size == 0 || (!overflow && end <= UInt64(fileHandle.size))
+        }
+        func table(at offset: UInt32, count: UInt32, entrySize: Int) -> (offset: UInt64, size: UInt64) {
+            (UInt64(offset), UInt64(count) * UInt64(entrySize))
+        }
+
+        var regions = [
+            table(at: header.mappingOffset, count: header.mappingCount, entrySize: DyldCacheMappingInfo.layoutSize)
+        ]
+        if header.hasProperty(\.mappingWithSlideCount) {
+            regions.append(table(
+                at: header.mappingWithSlideOffset,
+                count: header.mappingWithSlideCount,
+                entrySize: DyldCacheMappingAndSlideInfo.layoutSize
+            ))
+        }
+        if header.hasProperty(\.subCacheArrayCount) {
+            // The size `subCaches` reads, whichever entry the array holds.
+            regions.append(table(
+                at: header.subCacheArrayOffset,
+                count: header.subCacheArrayCount,
+                entrySize: DyldSubCacheEntryGeneral.layoutSize
+            ))
+        }
+        if header.hasProperty(\.localSymbolsSize) {
+            // No mapping covers them: of a `.symbols` file, nothing else but
+            // the header is in one.
+            regions.append((header.localSymbolsOffset, header.localSymbolsSize))
+        }
+        guard regions.allSatisfy(holds) else {
+            throw CocoaError.corruptFile(at: url)
+        }
+
+        // The tables are there to be read now.
+        let mappings = (readMappingInfos(in: fileHandle, header: header) ?? []).map { ($0.fileOffset, $0.size) }
+            + (readMappingAndSlideInfos(in: fileHandle, header: header) ?? []).map { ($0.fileOffset, $0.size) }
+        guard mappings.allSatisfy(holds) else {
+            throw CocoaError.corruptFile(at: url)
+        }
+    }
+
     /// The mapping infos `header` lists, read out of `fileHandle`.
     static func readMappingInfos(
         in fileHandle: File,
@@ -394,12 +478,13 @@ extension DyldCache {
 
 extension DyldCache {
     public var codeSign: MachOFile.CodeSign? {
-        .init(
-            fileSlice: try! fileHandle.fileSlice(
-                offset: numericCast(header.codeSignatureOffset),
-                length: numericCast(header.codeSignatureSize)
-            )
-        )
+        // The last thing in the file, and the one thing a cache opens without.
+        guard let offset = Int(exactly: header.codeSignatureOffset),
+              let length = Int(exactly: header.codeSignatureSize),
+              let fileSlice = try? fileHandle.fileSlice(offset: offset, length: length) else {
+            return nil
+        }
+        return .init(fileSlice: fileSlice)
     }
 }
 

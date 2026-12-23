@@ -43,9 +43,10 @@ public struct AotCache {
         )
 
         // read header
-        self.header = try! fileHandle.read(
-            offset: 0
-        )
+        guard fileHandle.size >= AotCacheHeader.layoutSize else {
+            throw CocoaError.corruptFile(at: url)
+        }
+        self.header = try fileHandle.read(offset: 0)
 
         // check magic of header
         guard header.magic == "AotCache" else {

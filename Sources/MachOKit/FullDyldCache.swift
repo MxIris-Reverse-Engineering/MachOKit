@@ -67,6 +67,13 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
     // every time a `DyldCache` is assembled
     internal let subCacheHeaders: [DyldCacheHeader]
 
+    /// Load dyld cache and every sub cache beside it.
+    /// - Parameter url: url for the main dyld cache file
+    /// - Throws: `MachOKitError` when the file is no dyld cache, or a
+    ///   `CocoaError` with the path of the file it is about:
+    ///   `fileReadNoSuchFile` for a sub cache that is not there,
+    ///   `fileReadCorruptFile` for a file that ends before what its header
+    ///   says it holds.
     public init(url: URL) throws {
         self.url = url
 
@@ -80,6 +87,11 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
             URL(fileURLWithPath: url.path + $0, isDirectory: false)
         }
 
+        // Read each sub-cache file on its own before they are mapped one after
+        // the other: in the concatenation, what is missing of one that was cut
+        // off is the start of the next.
+        let subCacheHeaders = try urls.dropFirst().map(DyldCache.readSubCacheHeader(at:))
+
         let fileHandle: File = try .open(
             urls: urls,
             isWritable: false
@@ -92,9 +104,6 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
         self.header = mainCache.header
         self.cpu = mainCache.cpu
         self.subCacheSuffixes = subCacheSuffixes
-        let subCacheHeaders: [DyldCacheHeader] = try fileHandle._files[1...].map {
-            try $0._file.read(offset: 0)
-        }
         self.subCacheHeaders = subCacheHeaders
         self.urls = urls
 
