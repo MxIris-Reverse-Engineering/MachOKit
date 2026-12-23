@@ -93,6 +93,7 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
             url: url,
             isWritable: false
         )
+        fileHandle.closeDescriptorAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
             for: fileHandle

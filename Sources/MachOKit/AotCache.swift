@@ -36,6 +36,7 @@ public struct AotCache {
             url: url,
             isWritable: false
         )
+        fileHandle.closeDescriptorAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
             for: fileHandle
