@@ -270,19 +270,49 @@ extension DyldCache {
     }
 
     /// The mapping and slide infos `header` lists, read out of `fileHandle`.
+    ///
+    /// Before iOS 14 and macOS 11 a header has no table of them, only where
+    /// the slide info of its data mapping is: the same is made of that and
+    /// of the mapping table.
     static func readMappingAndSlideInfos(
         in fileHandle: File,
         header: DyldCacheHeader
     ) -> [DyldCacheMappingAndSlideInfo]? {
-        guard header.mappingWithSlideCount > 0,
-              header.hasProperty(\.mappingWithSlideCount) else {
-            return nil
+        guard header.hasProperty(\.mappingWithSlideCount) else {
+            return makeMappingAndSlideInfos(
+                from: readMappingInfos(in: fileHandle, header: header),
+                header: header
+            )
         }
+        guard header.mappingWithSlideCount > 0 else { return nil }
         let mappingAndSlideInfos: DataSequence<DyldCacheMappingAndSlideInfo> = fileHandle.readDataSequence(
             offset: numericCast(header.mappingWithSlideOffset),
             numberOfElements: numericCast(header.mappingWithSlideCount)
         )
         return Array(mappingAndSlideInfos)
+    }
+
+    /// `mappingInfos` with the one slide info a header without a table of
+    /// them names, which is the second mapping's: dyld laid such a cache out
+    /// as code, data and link edit, and slid the pointers of the data alone.
+    private static func makeMappingAndSlideInfos(
+        from mappingInfos: [DyldCacheMappingInfo]?,
+        header: DyldCacheHeader
+    ) -> [DyldCacheMappingAndSlideInfo]? {
+        guard let mappingInfos else { return nil }
+        return mappingInfos.enumerated().map { index, mappingInfo in
+            var layout = dyld_cache_mapping_and_slide_info()
+            layout.address = mappingInfo.address
+            layout.size = mappingInfo.size
+            layout.fileOffset = mappingInfo.fileOffset
+            layout.maxProt = mappingInfo.layout.maxProt
+            layout.initProt = mappingInfo.layout.initProt
+            if index == 1 {
+                layout.slideInfoFileOffset = header.slideInfoOffsetUnused
+                layout.slideInfoFileSize = header.slideInfoSizeUnused
+            }
+            return .init(layout: layout)
+        }
     }
 }
 
