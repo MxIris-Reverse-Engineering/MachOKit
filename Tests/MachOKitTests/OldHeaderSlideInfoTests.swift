@@ -49,9 +49,11 @@ final class OldHeaderSlideInfoTests: XCTestCase {
     // MARK: - Fixture
 
     /// Writes the cache, `slideInfo` at the start of its link edit and
-    /// `slots` at the start of its data. An empty `slideInfo` leaves the
-    /// header's fields zero, as in a cache that is not slid.
-    private func writeCache(cpuSubtype: String, slideInfo: Data, slots: [UInt64]) throws {
+    /// `slots`, one after the other, at the start of its data. An empty
+    /// `slideInfo` leaves the header's fields zero, as in a cache that is not
+    /// slid; a `regionStart` of 0 stands for one that ends before it says
+    /// where the shared region starts.
+    private func writeCache(cpuSubtype: String, slideInfo: Data, slots: [any FixedWidthInteger], regionStart: UInt64 = Layout.textAddress) throws {
         var bytes = Data(repeating: 0, count: Layout.fileByteCount)
         func write<Value>(_ value: Value, at offset: Int) {
             withUnsafeBytes(of: value) { source in
@@ -69,7 +71,7 @@ final class OldHeaderSlideInfoTests: XCTestCase {
             header.slideInfoOffsetUnused = numericCast(Layout.linkEditOffset)
             header.slideInfoSizeUnused = numericCast(slideInfo.count)
         }
-        header.sharedRegionStart = Layout.textAddress
+        header.sharedRegionStart = regionStart
         write(header, at: 0)
 
         // Over what the header's type has past such a header's end.
@@ -89,9 +91,8 @@ final class OldHeaderSlideInfoTests: XCTestCase {
             write(info, at: Layout.headerByteCount + index * MemoryLayout<dyld_cache_mapping_info>.size)
         }
 
-        for (index, slot) in slots.enumerated() {
-            write(slot, at: Layout.dataOffset + index * 8)
-        }
+        let slotBytes = Self.bytes(of: slots)
+        bytes.replaceSubrange(Layout.dataOffset ..< Layout.dataOffset + slotBytes.count, with: slotBytes)
         bytes.replaceSubrange(Layout.linkEditOffset ..< Layout.linkEditOffset + slideInfo.count, with: slideInfo)
         try bytes.write(to: cacheURL)
     }
@@ -109,6 +110,12 @@ final class OldHeaderSlideInfoTests: XCTestCase {
     /// start, a delta in bits 40 to 55, nothing added to a value.
     private static var slideInfo2: Data {
         bytes(of: [UInt32(2), UInt32(0x4000), UInt32(40), UInt32(1), UInt32(42), UInt32(0), UInt64(0x00FF_FF00_0000_0000), UInt64(0), UInt16(0)])
+    }
+
+    /// The same of an armv7s cache, as iOS 10.0.1's says it: 4 KB pages, a
+    /// delta in the top three bits, the region's start added to a value.
+    private static var slideInfo2Of32Bits: Data {
+        bytes(of: [UInt32(2), UInt32(0x1000), UInt32(40), UInt32(1), UInt32(42), UInt32(0), UInt64(0xE000_0000), UInt64(0x1A00_0000), UInt16(0)])
     }
 
     /// `dyld_cache_slide_info3` of an arm64e cache: 16 KB pages, one page
@@ -141,7 +148,7 @@ final class OldHeaderSlideInfoTests: XCTestCase {
     /// The second version, of arm64 caches: a delta to the next pointer in
     /// the bits no address of the cache uses.
     func testPointersOfTheSecondVersionResolve() throws {
-        try writeCache(cpuSubtype: "dyld_v1   arm64", slideInfo: Self.slideInfo2, slots: [0x0000_0201_B846_1860, 0x0000_0401_81AB_47A7, 0])
+        try writeCache(cpuSubtype: "dyld_v1   arm64", slideInfo: Self.slideInfo2, slots: [UInt64(0x0000_0201_B846_1860), UInt64(0x0000_0401_81AB_47A7), UInt64(0)])
 
         let cache = try DyldCache(url: cacheURL)
         XCTAssertEqual(resolved(slotAt: 0, in: cache), 0x1_B846_1860)
@@ -149,10 +156,33 @@ final class OldHeaderSlideInfoTests: XCTestCase {
         XCTAssertNil(resolved(slotAt: 2, in: cache))
     }
 
+    /// The second version of a 32-bit cache: pointers of four bytes, the mask
+    /// and the base its slide info says. Read as eight bytes, the first slot
+    /// would take the second for its upper half.
+    func testPointersOf32BitsOfTheSecondVersionResolve() throws {
+        // The third is null, a delta to the next pointer all it holds.
+        try writeCache(cpuSubtype: "dyld_v1  armv7s", slideInfo: Self.slideInfo2Of32Bits, slots: [UInt32(0x4050_7E34), UInt32(0x204E_4E97), UInt32(0x2000_0000)])
+
+        let cache = try DyldCache(url: cacheURL)
+        XCTAssertEqual(cache.resolveOptionalRebase(at: numericCast(Layout.dataOffset)), 0x1A50_7E34)
+        XCTAssertEqual(cache.resolveOptionalRebase(at: numericCast(Layout.dataOffset + 4)), 0x1A4E_4E97)
+        XCTAssertNil(cache.resolveOptionalRebase(at: numericCast(Layout.dataOffset + 8)))
+        XCTAssertEqual(cache.resolveRebase(at: numericCast(Layout.dataOffset + 8)), 0)
+    }
+
+    /// The first version keeps a pointer as it is, and its reader reads the
+    /// four bytes of a 32-bit one: half an address of a 64-bit cache is none.
+    func testPointersOf64BitsOfTheFirstVersionAreNotRead() throws {
+        let slideInfo1 = Self.bytes(of: [UInt32(1), UInt32(24), UInt32(0), UInt32(24), UInt32(0), UInt32(128)])
+        try writeCache(cpuSubtype: "dyld_v1  x86_64", slideInfo: slideInfo1, slots: [UInt64(0x7FFF_9000_1234)], regionStart: 0)
+
+        XCTAssertNil(resolved(slotAt: 0, in: try DyldCache(url: cacheURL)))
+    }
+
     /// The third, of arm64e caches: plain pointers, and authenticated ones
     /// counted from the start of the region.
     func testPointersOfTheThirdVersionResolve() throws {
-        try writeCache(cpuSubtype: "dyld_v1  arm64e", slideInfo: Self.slideInfo3, slots: [0x0008_0001_CB71_1D50, 0x8009_A1B2_0000_4321])
+        try writeCache(cpuSubtype: "dyld_v1  arm64e", slideInfo: Self.slideInfo3, slots: [UInt64(0x0008_0001_CB71_1D50), UInt64(0x8009_A1B2_0000_4321)])
 
         let cache = try DyldCache(url: cacheURL)
         XCTAssertEqual(resolved(slotAt: 0, in: cache), 0x1_CB71_1D50)
@@ -161,7 +191,7 @@ final class OldHeaderSlideInfoTests: XCTestCase {
 
     /// A full cache's mappings are its files' put together.
     func testAFullCacheResolvesTheSame() throws {
-        try writeCache(cpuSubtype: "dyld_v1  arm64e", slideInfo: Self.slideInfo3, slots: [0x0008_0001_CB71_1D50])
+        try writeCache(cpuSubtype: "dyld_v1  arm64e", slideInfo: Self.slideInfo3, slots: [UInt64(0x0008_0001_CB71_1D50)])
 
         let cache = try FullDyldCache(url: cacheURL)
         XCTAssertEqual(cache.mappingAndSlideInfos?.count, 3)
@@ -170,7 +200,7 @@ final class OldHeaderSlideInfoTests: XCTestCase {
 
     /// With no slide info a slot holds its pointer as it is.
     func testACacheThatIsNotSlidResolvesToTheWord() throws {
-        try writeCache(cpuSubtype: "dyld_v1   arm64", slideInfo: Data(), slots: [0x1_B846_1860])
+        try writeCache(cpuSubtype: "dyld_v1   arm64", slideInfo: Data(), slots: [UInt64(0x1_B846_1860)])
 
         let cache = try DyldCache(url: cacheURL)
         XCTAssertEqual(cache.mappingAndSlideInfos?.map(\.slideInfoFileOffset), [0, 0, 0])
@@ -178,8 +208,9 @@ final class OldHeaderSlideInfoTests: XCTestCase {
     }
 
     /// The first slots of Foundation's class list and selector references in
-    /// two archived caches, and where a reader sharing no code with this
-    /// package has them lead. Skipped where the caches are not archived.
+    /// two archived caches, the first of the data in a 32-bit one, and where
+    /// a reader sharing no code with this package has them lead. Skipped
+    /// where the caches are not archived.
     func testArchivedCachesResolve() throws {
         let archive = URL(fileURLWithPath: "/Volumes/DyldSharedCaches/iOS", isDirectory: true)
         let samples: [(path: String, targetsByFileOffset: [UInt64: UInt64])] = [
@@ -191,9 +222,10 @@ final class OldHeaderSlideInfoTests: XCTestCase {
                 0x2F8D_BE98: 0x1_B870_28D8, 0x2F8D_BEA0: 0x1_BAB0_F840,
                 0x366F_2D50: 0x1_AECF_F822, 0x2F8B_A1E8: 0x1_81AF_DEF5,
             ]),
+            ("10.0.1/dyld_shared_cache_armv7s", [0x1A1C_C000: 0x1A50_7E34, 0x1A1C_C008: 0x1A4E_4E97]),
         ]
         let archived = samples.filter { FileManager.default.fileExists(atPath: archive.appendingPathComponent($0.path).path) }
-        try XCTSkipIf(archived.isEmpty, "no archived cache of iOS 12")
+        try XCTSkipIf(archived.isEmpty, "no archived cache of iOS 10 or 12")
         for sample in archived {
             let cache = try FullDyldCache(url: archive.appendingPathComponent(sample.path))
             for (fileOffset, target) in sample.targetsByFileOffset {
