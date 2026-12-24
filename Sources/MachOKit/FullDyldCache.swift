@@ -67,6 +67,13 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
     // every time a `DyldCache` is assembled
     internal let subCacheHeaders: [DyldCacheHeader]
 
+    /// Load dyld cache and every sub cache beside it.
+    /// - Parameter url: url for the main dyld cache file
+    /// - Throws: `MachOKitError` when the file is no dyld cache, or a
+    ///   `CocoaError` with the path of the file it is about:
+    ///   `fileReadNoSuchFile` for a sub cache that is not there,
+    ///   `fileReadCorruptFile` for a file that ends before what its header
+    ///   says it holds, or that is cut where the next cannot follow it.
     public init(url: URL) throws {
         self.url = url
 
@@ -78,6 +85,20 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
         var urls = [url]
         urls += subCacheSuffixes.map {
             URL(fileURLWithPath: url.path + $0, isDirectory: false)
+        }
+
+        // Read each sub-cache file on its own before they are mapped one after
+        // the other: in the concatenation, what is missing of one that was cut
+        // off is the start of the next.
+        let subCacheFiles = try urls.dropFirst().map(DyldCache.readSubCacheFile(at:))
+        let subCacheHeaders = subCacheFiles.map(\.header)
+
+        // The next file is mapped where one ends, which has to be a page
+        // boundary. Every whole file ends at one; a file cut inside its code
+        // signature, which opens by itself, may not.
+        let fileSizes = [mainCache.fileHandle.size] + subCacheFiles.map(\.size)
+        for (url, size) in zip(urls, fileSizes).dropLast() where size % Int(getpagesize()) != 0 {
+            throw CocoaError.corruptFile(at: url)
         }
 
         let fileHandle: File = try .open(
@@ -92,9 +113,6 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
         self.header = mainCache.header
         self.cpu = mainCache.cpu
         self.subCacheSuffixes = subCacheSuffixes
-        let subCacheHeaders: [DyldCacheHeader] = try fileHandle._files[1...].map {
-            try $0._file.read(offset: 0)
-        }
         self.subCacheHeaders = subCacheHeaders
         self.urls = urls
 

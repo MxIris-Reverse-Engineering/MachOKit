@@ -118,6 +118,10 @@ extension _DyldCacheFileRepresentable {
         let onDiskDylibChainedPointerBaseAddress: UInt64
         switch slideInfo {
         case .v1:
+            // Its pointers are read here as the four bytes of a 32-bit
+            // cache's. No 64-bit cache with it is known to check against: an
+            // Intel Mac's of the first releases that had one.
+            guard !cpu.is64Bit else { return nil }
             let value: UInt32 = fileHandle.read(offset: offset)
             guard !skipsZeroValue || value != 0 else { return nil }
             // A slot holding no pointer can sit below the region start.
@@ -128,11 +132,19 @@ extension _DyldCacheFileRepresentable {
             onDiskDylibChainedPointerBaseAddress = unslidLoadAddress
 
         case let .v2(slideInfo):
-            let rawValue: UInt64 = fileHandle.read(offset: offset)
-            guard !skipsZeroValue || rawValue != 0 else { return nil }
-            let deltaMask: UInt64 = 0x00FFFF0000000000
-            let valueMask: UInt64 = ~deltaMask
-            runtimeOffset = rawValue & valueMask
+            // A 32-bit cache has it too, that of iOS 10 on armv7s: four bytes
+            // a pointer, and a mask and a base of its own.
+            let rawValue: UInt64
+            if cpu.is64Bit {
+                rawValue = fileHandle.read(offset: offset)
+            } else {
+                let value: UInt32 = fileHandle.read(offset: offset)
+                rawValue = numericCast(value)
+            }
+            let value = rawValue & ~slideInfo.delta_mask
+            // No base is added to a null pointer.
+            guard value != 0 else { return skipsZeroValue ? nil : 0 }
+            runtimeOffset = value
             onDiskDylibChainedPointerBaseAddress = slideInfo.value_add
 
         case .v3:
