@@ -768,5 +768,19 @@ final class FilesetMachOTests: XCTestCase {
         let range = dataConst.unsignedFileOffset ..< (dataConst.unsignedFileOffset + dataConst.unsignedFileSize)
         let kernelDataPointers = fixups.pointers(inFileRange: range, in: fileset)
         XCTAssertGreaterThan(kernelDataPointers.count, 100)
+
+        // The walk of the pages in the range finds what walking everything does there.
+        let baseAddress = try XCTUnwrap(fileset.preferredLoadAddress)
+        let offsetsInRange = fixups.startsInSegments(of: fixups.startsInImage)
+            .flatMap { fixups.pointers(of: $0, in: fileset) }
+            .map(\.offset)
+            .filter { offset in
+                fileset.fileOffset(of: baseAddress + UInt64(offset)).map(range.contains) ?? false
+            }
+        XCTAssertEqual(kernelDataPointers.map(\.offset), offsetsInRange)
+        for pointer in kernelDataPointers.prefix(100) {
+            let fileOffset = try XCTUnwrap(fileset.fileOffset(of: baseAddress + UInt64(pointer.offset)))
+            XCTAssertEqual(fixups.pointer(forFileOffset: fileOffset, in: fileset)?.offset, pointer.offset)
+        }
     }
 }
