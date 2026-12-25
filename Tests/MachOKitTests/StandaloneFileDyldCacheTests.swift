@@ -46,8 +46,9 @@ final class StandaloneFileDyldCacheTests: XCTestCase {
     }
 
     /// The first bytes of the host's dyld cache with its sub-cache count set
-    /// to zero: enough for `DyldCache(url:)` and `FullDyldCache(url:)` to
-    /// accept a file as a cache that has no sub-cache files beside it.
+    /// to zero, and its mapping counts, as the bytes end before what it maps:
+    /// enough for `DyldCache(url:)` and `FullDyldCache(url:)` to accept a file
+    /// as a cache that has no sub-cache files beside it.
     private static func hostCacheHeaderBytesWithoutSubCaches() throws -> Data {
         let hostCache = try XCTUnwrap(DyldCache.host)
         let fileHandle = try FileHandle(forReadingFrom: hostCache.url)
@@ -55,6 +56,8 @@ final class StandaloneFileDyldCacheTests: XCTestCase {
         var headerBytes = try XCTUnwrap(fileHandle.read(upToCount: 0x10000))
         var headerLayout = hostCache.header.layout
         headerLayout.subCacheArrayCount = 0
+        headerLayout.mappingCount = 0
+        headerLayout.mappingWithSlideCount = 0
         withUnsafeBytes(of: &headerLayout) { layoutBytes in
             headerBytes.replaceSubrange(0 ..< layoutBytes.count, with: layoutBytes)
         }
@@ -70,6 +73,8 @@ final class StandaloneFileDyldCacheTests: XCTestCase {
         try Self.makeStandaloneImage().write(to: imageURL)
         let machO = try MachOFile(url: imageURL)
         try Self.hostCacheHeaderBytesWithoutSubCaches().write(to: imageURL, options: .atomic)
+        // What the tests rule out is only ruled out while the path opens.
+        XCTAssertNoThrow(try FullDyldCache(url: imageURL))
         return machO
     }
 

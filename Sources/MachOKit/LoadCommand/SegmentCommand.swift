@@ -64,15 +64,15 @@ extension SegmentCommandProtocol {
 
 extension SegmentCommandProtocol {
     public var virtualMemoryRange: Range<UInt64>? {
-        segmentRange(start: virtualMemoryAddress, size: virtualMemorySize)
+        segmentRange(start: unsignedVirtualMemoryAddress, size: unsignedVirtualMemorySize)
     }
 
     public var fileBackedVirtualMemoryRange: Range<UInt64>? {
-        segmentRange(start: virtualMemoryAddress, size: fileSize)
+        segmentRange(start: unsignedVirtualMemoryAddress, size: unsignedFileSize)
     }
 
     public var fileRange: Range<UInt64>? {
-        segmentRange(start: fileOffset, size: fileSize)
+        segmentRange(start: unsignedFileOffset, size: unsignedFileSize)
     }
 }
 

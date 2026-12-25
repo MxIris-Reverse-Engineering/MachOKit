@@ -857,7 +857,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                         continue
                     }
                     let pointerSize = is64Bit ? 8 : 4
-                    let address = section.address + pointerSize * i
+                    let address = section.unsignedAddress &+ UInt64(pointerSize * i)
                     result.append(
                         .init(
                             type: .pointer,
@@ -880,7 +880,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                           0 <= index && index < symbols.count else {
                         continue
                     }
-                    let address = section.address + 5 * i
+                    let address = section.unsignedAddress &+ UInt64(5 * i)
                     result.append(
                         .init(
                             type: .pointer,
@@ -905,13 +905,13 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
             return nil
         }
         // https://github.com/apple-oss-distributions/ld64/blob/59a99ab60399c5e6c49e6945a9e1049c42b71135/src/other/dyldinfo.cpp#L2199
-        let extRelocBase: Int? = if header.cpuType == .x86_64 {
+        let extRelocBase: UInt64? = if header.cpuType == .x86_64 {
             if header.fileType == .kextBundle {
-                text.virtualMemoryAddress
+                text.unsignedVirtualMemoryAddress
             } else {
                 segments.first(
                     where: { $0.initialProtection.contains(.write) }
-                )?.virtualMemoryAddress
+                )?.unsignedVirtualMemoryAddress
             }
         } else { 0 }
 
@@ -932,7 +932,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                       let type = info.type(for: cpu) else {
                     continue
                 }
-                let address: UInt64 = numericCast(info.r_address) + numericCast(extRelocBase)
+                let address: UInt64 = UInt64(bitPattern: Int64(info.r_address)) &+ extRelocBase
                 var addend: Int64 = addendLoader(address)
                 let symbol = symbols[AnyIndex(symbolIndex)]
                 if info.layout.r_type == 0 /* GENERIC_RELOC_VANILLA (pointer)*/ {
@@ -968,7 +968,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                         continue
                     }
                     let pointerSize = is64Bit ? 8 : 4
-                    let address = section.address + pointerSize * i
+                    let address = section.unsignedAddress &+ UInt64(pointerSize * i)
                     result.append(
                         .init(
                             type: .pointer,
@@ -1047,7 +1047,51 @@ extension MachORepresentable {
         }
     }
 
+    /// Canonical high-bit mask for high-half kernel address spaces (`nil` for
+    /// userland binaries).
+    ///
+    /// Derives the leading-ones canonical prefix from the lowest high-half
+    /// segment address, while preserving known XNU `T1SZ_BOOT` configurations
+    /// whose segments link above the base of `TTBR1`:
+    /// - iOS / x86_64 kernels (`>= 0xFFFF_FF80_0000_0000`, e.g. `0xFFFF_FFF0_...`
+    ///   with `T1SZ_BOOT == 25`) -> `0xFFFF_FF80_0000_0000` (25 leading 1-bits).
+    /// - macOS arm64e kernels and kernelcache filesets (`0xFFFF_FE00_...`
+    ///   with `T1SZ_BOOT == 17`) -> `0xFFFF_8000_0000_0000` (17 leading 1-bits),
+    ///   so canonical 47-bit addresses below `0xFFFF_FE00_0000_0000` are preserved.
+    /// - Other high-half layouts (e.g. `T1SZ == 22` preloaded kernels linked at
+    ///   `0xFFFF_FC00_0000_0000`, or `T1SZ == 16...24`) -> exact leading-ones
+    ///   prefix `~UInt64(0) << (64 - leadingOneBitCount)`.
+    private var highHalfCanonicalMask: UInt64? {
+        guard is64Bit else { return nil }
+        var minimumHighAddress: UInt64?
+        for segment in segments64 where segment.layout.vmaddr >= 0xFFFF_0000_0000_0000 {
+            minimumHighAddress = min(minimumHighAddress ?? segment.layout.vmaddr, segment.layout.vmaddr)
+        }
+        guard let minimumHighAddress else {
+            return header.fileType == .fileset ? 0xFFFF_8000_0000_0000 : nil
+        }
+        let leadingOneBitCount = (~minimumHighAddress).leadingZeroBitCount
+        if leadingOneBitCount >= 25 {
+            return 0xFFFF_FF80_0000_0000
+        }
+        if leadingOneBitCount == 23 {
+            return 0xFFFF_8000_0000_0000
+        }
+        let canonicalLeadingOneBitCount = max(leadingOneBitCount, 16)
+        return ~UInt64(0) << (64 - canonicalLeadingOneBitCount)
+    }
+
     public func stripPointerTags(of rawVMAddr: UInt64) -> UInt64 {
+        if let highHalfCanonicalMask {
+            // Signed arm64e kernel pointers carry bit 55 == 1; always restore
+            // the canonical high bits (even if bits 48..63 happen to be 0xFFFF
+            // while lower canonical prefix bits such as bit 47, 22-bit bits
+            // 42..46, or iOS bits 39..46 carry PAC zeros).
+            if (rawVMAddr & (UInt64(1) << 55)) != 0 {
+                return rawVMAddr | highHalfCanonicalMask
+            }
+            return rawVMAddr
+        }
         var vmaddr = rawVMAddr
         if let vmaddrMask {
             vmaddr &= vmaddrMask // PAC & objc tagged pointer

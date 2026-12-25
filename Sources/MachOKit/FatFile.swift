@@ -98,6 +98,10 @@ public class FatFile {
         self.url = url
         self.fileHandle = try FileHandle(forReadingFrom: url)
 
+        guard fileHandle.seekToEndOfFile() >= UInt64(MemoryLayout<fat_header>.size) else {
+            throw MachOKitError.invalidMagic
+        }
+
         var header: FatHeader = fileHandle.read(
             offset: 0
         )

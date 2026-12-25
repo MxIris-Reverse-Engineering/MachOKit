@@ -73,6 +73,69 @@ extension MachOFile.DyldChainedFixups {
         return pointers
     }
 
+    /// Finds the fixups whose slots start within `fileRange`, walking only the
+    /// pages that overlap it.
+    ///
+    /// For large `MH_FILESET` kernelcaches whose outer fixup table holds over a
+    /// million pointers, walking a single kext's data range avoids decoding the
+    /// entire image.
+    ///
+    /// - Parameter fileRange: File offsets, as in ``SegmentCommandProtocol/fileRange``.
+    ///   The ``DyldChainedFixupPointer/offset`` of a fixup returned is a VM
+    ///   offset, as that of any other.
+    public func pointers(
+        inFileRange fileRange: Range<UInt64>,
+        in machO: MachOFile
+    ) -> [DyldChainedFixupPointer] {
+        guard !fileRange.isEmpty else { return [] }
+        let segments = machO.segments
+        var matchingPointers: [DyldChainedFixupPointer] = []
+
+        for startsInSegment in startsInSegments(of: startsInImage) {
+            let pageSize = UInt64(startsInSegment.page_size)
+            guard pageSize > 0,
+                  startsInSegment.page_count > 0,
+                  segments.indices.contains(startsInSegment.segmentIndex) else {
+                continue
+            }
+            let command = segments[startsInSegment.segmentIndex]
+            guard let segmentFileRange = command.fileRange else { continue }
+            let overlap = segmentFileRange.clamped(to: fileRange)
+            guard !overlap.isEmpty,
+                  let pagesFileSlice = pagesFileSlice(of: startsInSegment, command: command, in: machO) else {
+                continue
+            }
+
+            // Chains count from the start of the segment.
+            let segmentOffsets = overlap.lowerBound - segmentFileRange.lowerBound
+                ..< overlap.upperBound - segmentFileRange.lowerBound
+            let firstPageIndex = segmentOffsets.lowerBound / pageSize
+            let lastPageIndex = min(
+                (segmentOffsets.upperBound - 1) / pageSize,
+                UInt64(startsInSegment.page_count) - 1
+            )
+            guard firstPageIndex <= lastPageIndex else { continue }
+
+            var pagePointers: [DyldChainedFixupPointer] = []
+            for pageIndex in Int(firstPageIndex) ... Int(lastPageIndex) {
+                guard let page = payload.page(at: pageIndex, of: startsInSegment) else { continue }
+                for start in payload.chainStarts(for: page, in: startsInSegment) {
+                    walkChain(
+                        offset: pageIndex * Int(pageSize) + start,
+                        pagesFileSlice: pagesFileSlice,
+                        of: startsInSegment,
+                        pointers: &pagePointers
+                    )
+                }
+            }
+            matchingPointers += pagePointers.filter {
+                segmentOffsets.contains(UInt64($0.offset) - startsInSegment.segment_offset)
+            }
+        }
+
+        return matchingPointers
+    }
+
     private func pagesFileSlice(
         of segment: DyldChainedStartsInSegment,
         command: any SegmentCommandProtocol,

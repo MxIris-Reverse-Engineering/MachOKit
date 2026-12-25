@@ -26,7 +26,8 @@ final class FullDyldCacheLocateValueTests: XCTestCase {
             header.uuid = uuids[index].uuid
             header.mappingWithSlideOffset = 0x258
             header.mappingWithSlideCount = 1
-            header.codeSignatureOffset = UInt64(0x3000 + index * 0x1000)
+            // Files are mapped one after the other, so each ends at a page boundary.
+            header.codeSignatureOffset = UInt64(0x3000 + index * 0x4000)
             header.codeSignatureSize = 0x1000
             if index == 0 {
                 header.subCacheArrayOffset = 0x400
@@ -82,7 +83,7 @@ final class FullDyldCacheLocateValueTests: XCTestCase {
     func testExpectedCacheFileSizeUsesEachFileHeader() throws {
         try withCache { full, _ in
             XCTAssertEqual(full.expectedCacheFileSize, 0x4000)
-            XCTAssertEqual(full.allCaches.map(\.expectedCacheFileSize), [0x4000, 0x5000, 0x6000])
+            XCTAssertEqual(full.allCaches.map(\.expectedCacheFileSize), [0x4000, 0x8000, 0xC000])
         }
     }
 

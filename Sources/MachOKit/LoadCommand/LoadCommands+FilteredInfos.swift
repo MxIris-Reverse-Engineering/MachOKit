@@ -10,11 +10,12 @@ import Foundation
 
 /// Walks raw load command headers and stops at commands whose `cmd` matches.
 ///
-/// Like the decoding iterators, stops at the first command whose type is unknown.
+/// Walks as the decoding iterators do: a command with an unknown `cmd` is
+/// skipped, and the walk ends at a command that declares fewer bytes than its
+/// own header, or that does not fit in what is left of `size`.
 struct _LoadCommandCursor {
     private var offset = 0
     private var index = 0
-    private var finished = false
 
     mutating func next(
         matching commandTypeRaw: UInt32,
@@ -23,16 +24,20 @@ struct _LoadCommandCursor {
         numberOfCommands: Int,
         isSwapped: Bool
     ) -> (pointer: UnsafePointer<load_command>, offset: Int)? {
-        while !finished, offset < size, index < numberOfCommands {
+        while index < numberOfCommands {
+            let remainingSize = size - offset
+            guard remainingSize >= MemoryLayout<load_command>.size else { return nil }
+
             let pointer = base.advanced(by: offset).assumingMemoryBound(to: load_command.self)
             let header = pointer.pointee
-            guard LoadCommandType(rawValue: header.cmd) ??
-                    LoadCommandType(rawValue: header.cmd.byteSwapped) != nil else {
-                finished = true
+            let commandSize = Int(isSwapped ? header.cmdsize.byteSwapped : header.cmdsize)
+            guard commandSize >= MemoryLayout<load_command>.size,
+                  commandSize <= remainingSize else {
                 return nil
             }
+
             let current = offset
-            offset += Int(isSwapped ? header.cmdsize.byteSwapped : header.cmdsize)
+            offset += commandSize
             index += 1
             if (isSwapped ? header.cmd.byteSwapped : header.cmd) == commandTypeRaw {
                 return (pointer, current)
@@ -105,11 +110,11 @@ extension MachOImage.LoadCommands {
         _ type: LoadCommandType,
         as _: T.Type
     ) -> some Sequence<T> {
-        let (start, numberOfCommands) = (start, numberOfCommands)
+        let (start, numberOfCommands, size) = (start, numberOfCommands, sizeOfCommands ?? .max)
         let commandTypeRaw = type.rawValue
         return sequence(state: _LoadCommandCursor()) { cursor -> T? in
             while let (pointer, offset) = cursor.next(
-                matching: commandTypeRaw, in: start, size: .max,
+                matching: commandTypeRaw, in: start, size: size,
                 numberOfCommands: numberOfCommands, isSwapped: false
             ) {
                 guard let command = LoadCommand.convert(pointer, offset: offset) else { continue }
@@ -162,15 +167,16 @@ extension MachOImage.LoadCommands {
         _ type: LoadCommandType,
         as _: T.Type
     ) -> some Sequence<T> {
-        let (start, numberOfCommands) = (start, numberOfCommands)
+        let (start, numberOfCommands, size) = (start, numberOfCommands, sizeOfCommands ?? .max)
         let commandTypeRaw = type.rawValue
         return sequence(state: _LoadCommandCursor()) { cursor -> T? in
             guard let (pointer, offset) = cursor.next(
-                matching: commandTypeRaw, in: start, size: .max,
+                matching: commandTypeRaw, in: start, size: size,
                 numberOfCommands: numberOfCommands, isSwapped: false
             ) else {
                 return nil
             }
+            guard MemoryLayout<T.Layout>.size <= size - offset else { return nil }
             return _uncheckedInfo(pointer, offset: offset, isSwapped: false)
         }
     }

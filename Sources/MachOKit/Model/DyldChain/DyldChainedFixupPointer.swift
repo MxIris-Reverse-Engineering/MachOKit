@@ -167,7 +167,7 @@ extension DyldChainedFixupPointer {
             }
             guard let segment = machO.segments.element(at: numericCast(targetSegIndex)),
                   let segmentOffset = Self.runtimeOffset(
-                    of: numericCast(segment.virtualMemoryAddress),
+                    of: segment.unsignedVirtualMemoryAddress,
                     preferedLoadAddress: preferedLoadAddress
                   ) else {
                 return nil

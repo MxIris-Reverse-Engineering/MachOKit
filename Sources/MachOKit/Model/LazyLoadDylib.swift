@@ -124,6 +124,26 @@ extension LazyLoadDylib {
 }
 
 extension LazyLoadDylib {
+    /// A string of the payload, read up to a maximum length.
+    ///
+    /// Only the payload's size bounds its strings, and any number of commands
+    /// and symbols can name the same one. A reader of untrusted files that
+    /// wants just the start of a string can so avoid scanning all of it each time.
+    public struct BoundedString: Hashable, Sendable {
+        /// The whole string, or its start when ``isTruncated`` is `true`.
+        ///
+        /// The start ends between two characters (Unicode scalars), so it can
+        /// be up to three bytes shorter than the maximum length.
+        public let string: String
+
+        /// Whether the string goes on behind the maximum length.
+        ///
+        /// What follows has not been read: it may be invalid UTF-8, or lack a terminator.
+        public let isTruncated: Bool
+    }
+}
+
+extension LazyLoadDylib {
     /// Path of the dylib to load lazily.
     ///
     /// - Parameter machO: The file-backed Mach-O containing the payload.
@@ -149,6 +169,42 @@ extension LazyLoadDylib {
             return nil
         }
         return string(at: stringsOffset, in: .init(start: ptr, count: dataSize))
+    }
+
+    /// Path of the dylib to load lazily, read no further than `maximumLength`.
+    ///
+    /// - Parameters:
+    ///   - machO: The file-backed Mach-O containing the payload.
+    ///   - maximumLength: The number of UTF-8 bytes to read at most. See ``BoundedString``.
+    /// - Returns: The dylib path or its start, or `nil` if the payload is unavailable or invalid.
+    public func loadPath(in machO: MachOFile, maximumLength: Int) -> BoundedString? {
+        guard let stringsOffset,
+              let fileSlice = linkEditSlice(for: machO) else {
+            return nil
+        }
+        return string(
+            at: stringsOffset,
+            in: .init(start: fileSlice.ptr, count: fileSlice.size),
+            maximumLength: maximumLength
+        )
+    }
+
+    /// Path of the dylib to load lazily, read no further than `maximumLength`.
+    ///
+    /// - Parameters:
+    ///   - machO: The memory-backed Mach-O containing the payload.
+    ///   - maximumLength: The number of UTF-8 bytes to read at most. See ``BoundedString``.
+    /// - Returns: The dylib path or its start, or `nil` if the payload is unavailable or invalid.
+    public func loadPath(in machO: MachOImage, maximumLength: Int) -> BoundedString? {
+        guard let stringsOffset,
+              let ptr = linkEditPtr(for: machO) else {
+            return nil
+        }
+        return string(
+            at: stringsOffset,
+            in: .init(start: ptr, count: dataSize),
+            maximumLength: maximumLength
+        )
     }
 }
 
@@ -245,6 +301,56 @@ extension LazyLoadDylib {
         return string(
             at: offset,
             in: .init(start: ptr, count: dataSize)
+        )
+    }
+
+    /// Resolves a symbol name at an offset within the lazy-load payload,
+    /// reading no further than `maximumLength`.
+    ///
+    /// - Parameters:
+    ///   - offset: A byte offset from the beginning of the
+    ///     `LC_LAZY_LOAD_DYLIB_INFO` payload, typically obtained from
+    ///     `symbolOffsets(in:)`.
+    ///   - machO: The file-backed Mach-O containing the payload.
+    ///   - maximumLength: The number of UTF-8 bytes to read at most. See ``BoundedString``.
+    /// - Returns: The symbol name or its start, or `nil` if the offset or string is invalid.
+    public func symbolName(
+        at offset: Int,
+        in machO: MachOFile,
+        maximumLength: Int
+    ) -> BoundedString? {
+        guard let fileSlice = linkEditSlice(for: machO) else {
+            return nil
+        }
+        return string(
+            at: offset,
+            in: .init(start: fileSlice.ptr, count: fileSlice.size),
+            maximumLength: maximumLength
+        )
+    }
+
+    /// Resolves a symbol name at an offset within the lazy-load payload,
+    /// reading no further than `maximumLength`.
+    ///
+    /// - Parameters:
+    ///   - offset: A byte offset from the beginning of the
+    ///     `LC_LAZY_LOAD_DYLIB_INFO` payload, typically obtained from
+    ///     `symbolOffsets(in:)`.
+    ///   - machO: The memory-backed Mach-O containing the payload.
+    ///   - maximumLength: The number of UTF-8 bytes to read at most. See ``BoundedString``.
+    /// - Returns: The symbol name or its start, or `nil` if the offset or string is invalid.
+    public func symbolName(
+        at offset: Int,
+        in machO: MachOImage,
+        maximumLength: Int
+    ) -> BoundedString? {
+        guard let ptr = linkEditPtr(for: machO) else {
+            return nil
+        }
+        return string(
+            at: offset,
+            in: .init(start: ptr, count: dataSize),
+            maximumLength: maximumLength
         )
     }
 }
@@ -377,10 +483,47 @@ extension LazyLoadDylib {
         at offset: Int,
         in bytes: UnsafeRawBufferPointer
     ) -> String? {
-        guard offset >= 0, offset < bytes.count else { return nil }
-        let string = bytes[offset...]
-        guard let end = string.firstIndex(of: 0) else { return nil }
-        return String(bytes: string[..<end], encoding: .utf8)
+        string(at: offset, in: bytes, maximumLength: .max)?.string
+    }
+
+    private func string(
+        at offset: Int,
+        in bytes: UnsafeRawBufferPointer,
+        maximumLength: Int
+    ) -> BoundedString? {
+        guard offset >= 0, offset < bytes.count,
+              let start = bytes.baseAddress?.advanced(by: offset) else {
+            return nil
+        }
+        let maximumLength = max(maximumLength, 0)
+        let availableLength = bytes.count - offset
+        let isLongerAvailable = availableLength > maximumLength
+        // One byte more than the string may have, for its terminator.
+        let searchedLength = isLongerAvailable ? maximumLength + 1 : availableLength
+
+        var length: Int
+        let isTruncated: Bool
+        if let end = memchr(start, 0, searchedLength) {
+            length = UnsafeRawPointer(end) - start
+            isTruncated = false
+        } else if isLongerAvailable {
+            // Back to the first byte of the character that the cut falls into.
+            // A character has at most three bytes behind its first.
+            length = maximumLength
+            let shortestLength = max(maximumLength - 3, 0)
+            while length > shortestLength,
+                  start.load(fromByteOffset: length, as: UInt8.self) & 0b1100_0000 == 0b1000_0000 {
+                length -= 1
+            }
+            isTruncated = true
+        } else {
+            // A damaged payload can end before its last string does.
+            return nil
+        }
+        return String(
+            bytes: UnsafeRawBufferPointer(start: start, count: length),
+            encoding: .utf8
+        ).map { BoundedString(string: $0, isTruncated: isTruncated) }
     }
 }
 

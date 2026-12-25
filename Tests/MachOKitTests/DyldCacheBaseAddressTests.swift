@@ -55,6 +55,8 @@ final class DyldCacheBaseAddressTests: XCTestCase {
         var subcacheHeader = makeHeader(mappingOffset: mappingOffset)
         subcacheHeader.sharedRegionStart = subcacheAddress
         var mainData = makeCache(header: mainHeader, mappingAddress: baseAddress)
+        // The subcache is mapped where this file ends, so that is a page boundary.
+        mainData.count = subcacheOffset
         var subcacheData = makeCache(header: subcacheHeader, mappingAddress: subcacheAddress)
         var entry = dyld_subcache_entry()
         withUnsafeMutableBytes(of: &entry.fileSuffix) { bytes in

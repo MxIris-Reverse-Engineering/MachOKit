@@ -32,44 +32,56 @@ public struct AotCache {
 
     public init(url: URL) throws {
         self.url = url
-        let fileHandle = try File.open(
-            url: url,
-            isWritable: false
-        )
+        let fileHandle = try FileIOError.rethrowingSystemErrors {
+            try File.open(url: url, isWritable: false)
+        }
+        fileHandle.closeDescriptorAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
             for: fileHandle
         )
 
         // read header
-        self.header = try! fileHandle.read(
-            offset: 0
-        )
+        guard fileHandle.size >= AotCacheHeader.layoutSize else {
+            throw CocoaError.corruptFile(at: url)
+        }
+        self.header = try fileHandle.read(offset: 0)
 
         // check magic of header
         guard header.magic == "AotCache" else {
             throw MachOKitError.invalidMagic
+        }
+
+        // A file cut off by an interrupted copy: the mappings, and the code
+        // fragments the first of them covers, are read without asking.
+        let mappingInfosSize = AotCache.numberOfMappingInfos * DyldCacheMappingInfo.layoutSize
+        guard fileHandle.size >= AotCacheHeader.layoutSize + mappingInfosSize,
+              mappingInfos[0].size <= UInt64(fileHandle.size) else {
+            throw CocoaError.corruptFile(at: url)
         }
     }
 }
 
 extension AotCache {
     public var codeSign: MachOFile.CodeSign? {
-        .init(
-            fileSlice: try! fileHandle.fileSlice(
-                offset: numericCast(header.code_signature_offset),
-                length: numericCast(header.code_signature_size)
-            )
-        )
+        // The last thing in the file, and the one thing a cache opens without.
+        guard let offset = Int(exactly: header.code_signature_offset),
+              let length = Int(exactly: header.code_signature_size),
+              let fileSlice = try? fileHandle.fileSlice(offset: offset, length: length) else {
+            return nil
+        }
+        return .init(fileSlice: fileSlice)
     }
 }
 
 extension AotCache {
+    private static let numberOfMappingInfos = 3
+
     /// Sequence of mapping infos
     public var mappingInfos: DataSequence<DyldCacheMappingInfo> {
         fileHandle.readDataSequence(
             offset: numericCast(header.layoutSize),
-            numberOfElements: 3
+            numberOfElements: AotCache.numberOfMappingInfos
         )
     }
 }

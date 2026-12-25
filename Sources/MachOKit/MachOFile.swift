@@ -35,6 +35,11 @@ public class MachOFile: MachORepresentable {
     private let assembledCache: DyldCache?
     // The cache opened later, for a file that was not assembled from one.
     private let memoizedCache = MemoizedReference<DyldCache>()
+    // The enclosing `MH_FILESET` Mach-O file when this image was opened from one.
+    private let assembledFileset: MachOFile?
+    // The segments every read of link-edit data starts from. The header never
+    // changes, so the load commands are walked for them once.
+    private let memoizedLinkEditSegments = MemoizedReference<LinkEditSegments>()
 
     private var _fullCache: FullDyldCache? {
         memoizedFullCache.value
@@ -66,9 +71,16 @@ public class MachOFile: MachORepresentable {
     /// File offset of header start (dyld cache file)
     public let headerStartOffsetInCache: Int
 
+    /// File offset of header start inside an enclosing `MH_FILESET` image.
+    ///
+    /// Unlike `headerStartOffset`, segment `fileoff`, section `offset`, and
+    /// `__LINKEDIT` offsets of a fileset entry remain relative to the outer
+    /// fileset's start rather than to this entry's header.
+    public let headerStartOffsetInFileset: Int
+
     /// File offset of load commands list start
     public var cmdsStartOffset: Int {
-        headerStartOffset + headerStartOffsetInCache + headerSize
+        headerStartOffset + headerStartOffsetInCache + headerStartOffsetInFileset + headerSize
     }
 
     public var loadCommands: LoadCommands {
@@ -132,7 +144,27 @@ public class MachOFile: MachORepresentable {
             fileHandle: cache.fileHandle,
             headerStartOffset: 0,
             headerStartOffsetInCache: headerStartOffsetInCache,
-            cache: cache
+            headerStartOffsetInFileset: 0,
+            cache: cache,
+            fileset: nil
+        )
+    }
+
+    public convenience init(
+        url: URL?,
+        imagePath: String? = nil,
+        headerStartOffsetInFileset: Int,
+        fileset: MachOFile
+    ) throws {
+        try self.init(
+            url: url,
+            imagePath: imagePath,
+            fileHandle: fileset.fileHandle,
+            headerStartOffset: fileset.headerStartOffset,
+            headerStartOffsetInCache: 0,
+            headerStartOffsetInFileset: headerStartOffsetInFileset,
+            cache: nil,
+            fileset: fileset
         )
     }
 
@@ -156,10 +188,10 @@ public class MachOFile: MachORepresentable {
         headerStartOffset: Int,
         headerStartOffsetInCache: Int
     ) throws {
-        let fileHandle = try File.open(
-            url: url,
-            isWritable: false
-        )
+        let fileHandle = try FileIOError.rethrowingSystemErrors {
+            try File.open(url: url, isWritable: false)
+        }
+        fileHandle.closeDescriptorAfterMapping()
         try self.init(
             url: url,
             imagePath: imagePath,
@@ -175,7 +207,9 @@ public class MachOFile: MachORepresentable {
         fileHandle: File,
         headerStartOffset: Int,
         headerStartOffsetInCache: Int,
-        cache: DyldCache? = nil
+        headerStartOffsetInFileset: Int = 0,
+        cache: DyldCache? = nil,
+        fileset: MachOFile? = nil
     ) throws {
         self.url = url
         self._imagePath = imagePath
@@ -184,12 +218,28 @@ public class MachOFile: MachORepresentable {
             for: fileHandle
         )
         self.assembledCache = cache
+        self.assembledFileset = fileset
 
         self.headerStartOffset = headerStartOffset
         self.headerStartOffsetInCache = headerStartOffsetInCache
+        self.headerStartOffsetInFileset = headerStartOffsetInFileset
+
+        guard headerStartOffset >= 0,
+              headerStartOffsetInCache >= 0,
+              headerStartOffsetInFileset >= 0 else {
+            throw MachOKitError.invalidMagic
+        }
+        let (baseHeaderOffset, baseOverflow) = headerStartOffset.addingReportingOverflow(headerStartOffsetInCache)
+        let (headerOffset, headerOverflow) = baseHeaderOffset.addingReportingOverflow(headerStartOffsetInFileset)
+        guard !baseOverflow,
+              !headerOverflow,
+              headerOffset >= 0,
+              headerOffset <= fileHandle.size - MemoryLayout<mach_header>.size else {
+            throw MachOKitError.invalidMagic
+        }
 
         var header = try fileHandle.read(
-            offset: headerStartOffset + headerStartOffsetInCache,
+            offset: headerOffset,
             as: MachHeader.self
         )
 
@@ -606,18 +656,91 @@ extension MachOFile {
 
 extension MachOFile {
     public var dyldChainedFixups: DyldChainedFixups? {
-        guard let info = loadCommands.dyldChainedFixups else {
+        if let chainedFixupsCommand = loadCommands.dyldChainedFixups {
+            guard let fileSlice = _fileSliceForLinkEditData(
+                offset: numericCast(chainedFixupsCommand.dataoff),
+                length: numericCast(chainedFixupsCommand.datasize)
+            ) else { return nil }
+
+            return .init(
+                fileSlice: fileSlice,
+                isSwapped: isSwapped
+            )
+        }
+        return _sectionChainedFixups()
+    }
+
+    private func _sectionChainedFixups() -> DyldChainedFixups? {
+        guard !isLoadedFromDyldCache,
+              !header.isInDyldCache,
+              !isLoadedFromFileset,
+              header.fileType != .fileset else {
             return nil
         }
-        guard let fileSlice = _fileSliceForLinkEditData(
-            offset: numericCast(info.dataoff),
-            length: numericCast(info.datasize)
-        ) else { return nil }
+        if is64Bit {
+            guard let textSegment = loadCommands.text64,
+                  let section = textSegment.sections(in: self).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        } else {
+            guard let textSegment = loadCommands.text,
+                  let section = textSegment.sections(in: self).first(
+                    where: { $0.sectionName == "__chain_fixups" }
+                  ) else {
+                return nil
+            }
+            return _sectionChainedFixups(in: textSegment, section: section)
+        }
+    }
 
+    private func _sectionChainedFixups<TextSegment: SegmentCommandProtocol, CandidateSection: SectionProtocol>(
+        in textSegment: TextSegment,
+        section: CandidateSection
+    ) -> DyldChainedFixups? {
+        let sectionOffset = section.unsignedOffset
+        let sectionSize = section.unsignedSize
+        let minimumSectionOffset = UInt64(headerSize) + UInt64(header.layout.sizeofcmds)
+        guard !Self._isZerofillSection(section),
+              sectionOffset >= minimumSectionOffset,
+              sectionSize >= UInt64(DyldChainedFixupsHeader.layoutSize),
+              let byteCount = Int(exactly: sectionSize),
+              let sectionFileOffset = Int(exactly: sectionOffset) else {
+            return nil
+        }
+        let (sectionEnd, sectionEndOverflow) = sectionOffset.addingReportingOverflow(sectionSize)
+        guard !sectionEndOverflow,
+              let segmentFileRange = textSegment.fileRange,
+              segmentFileRange.lowerBound <= sectionOffset,
+              sectionEnd <= segmentFileRange.upperBound else {
+            return nil
+        }
+        let (fileOffset, fileOffsetOverflow) = headerStartOffset.addingReportingOverflow(sectionFileOffset)
+        guard !fileOffsetOverflow,
+              fileOffset >= 0,
+              fileOffset <= fileHandle.size,
+              byteCount <= fileHandle.size - fileOffset,
+              let fileSlice = try? fileHandle.fileSlice(
+                offset: fileOffset,
+                length: byteCount
+              ) else {
+            return nil
+        }
         return .init(
             fileSlice: fileSlice,
             isSwapped: isSwapped
         )
+    }
+
+    private static func _isZerofillSection<CandidateSection: SectionProtocol>(_ section: CandidateSection) -> Bool {
+        switch section.flags.type {
+        case .zerofill, .gb_zerofill, .thread_local_zerofill:
+            return true
+        default:
+            return false
+        }
     }
 }
 
@@ -717,6 +840,17 @@ extension MachOFile {
     /// A Boolean value that indicates whether this machO file was loaded from dyld cache
     public var isLoadedFromDyldCache: Bool {
         headerStartOffsetInCache > 0
+    }
+
+    /// A Boolean value that indicates whether this Mach-O file was loaded as an entry
+    /// of an enclosing `MH_FILESET` image.
+    public var isLoadedFromFileset: Bool {
+        assembledFileset != nil || headerStartOffsetInFileset > 0
+    }
+
+    /// The enclosing `MH_FILESET` Mach-O file when this image was opened from one.
+    public var fileset: MachOFile? {
+        assembledFileset
     }
 
     /// The `DyldCache` object associated with this Mach-O file, if available.
@@ -849,6 +983,22 @@ extension MachOFile {
 }
 
 extension MachOFile {
+    /// `__TEXT` and `__LINKEDIT`, either of which a damaged file can lack.
+    private struct LinkEditSegments {
+        let text: (any SegmentCommandProtocol)?
+        let linkedit: (any SegmentCommandProtocol)?
+    }
+
+    private var linkEditSegments: LinkEditSegments {
+        if let segments = memoizedLinkEditSegments.value { return segments }
+        return memoizedLinkEditSegments.publish(
+            .init(
+                text: loadCommands.text64 ?? loadCommands.text,
+                linkedit: loadCommands.linkedit64 ?? loadCommands.linkedit
+            )
+        )
+    }
+
     /// Returns a file slice for link-edit data described by a load command.
     ///
     /// For file-backed `MH_OBJECT` files, `__LINKEDIT` is not required.
@@ -878,10 +1028,9 @@ extension MachOFile {
             return try? fileHandle.fileSlice(offset: fileOffset, length: length)
         }
 
-        let text: (any SegmentCommandProtocol)? = loadCommands.text64 ?? loadCommands.text
-        let linkedit: (any SegmentCommandProtocol)? = loadCommands.linkedit64 ?? loadCommands.linkedit
-
-        guard let text, let linkedit,
+        let segments = linkEditSegments
+        guard let text = segments.text,
+              let linkedit = segments.linkedit,
               let fileRange = linkedit.fileRange else {
             return nil
         }
@@ -893,7 +1042,9 @@ extension MachOFile {
             return nil
         }
 
-        let maxFileOffsetToCheck = text.fileOffset + linkedit.virtualMemoryAddress - text.virtualMemoryAddress
+        let maxFileOffsetToCheck = text.fileOffset &+ Int(
+            truncatingIfNeeded: linkedit.unsignedVirtualMemoryAddress &- text.unsignedVirtualMemoryAddress
+        )
         let isWithinFileRange: Bool = fileHandle.size >= maxFileOffsetToCheck
 
         // 1) text.vmaddr < linkedit.vmaddr
@@ -909,7 +1060,7 @@ extension MachOFile {
             let offset = offset - numericCast(linkedit.fileOffset)
             guard let fullCache = self.fullCache,
                   let fileOffset = fullCache.fileOffset(
-                    of: numericCast(linkedit.virtualMemoryAddress + offset)
+                    of: linkedit.unsignedVirtualMemoryAddress &+ UInt64(bitPattern: Int64(offset))
                   ),
                   let segment = fullCache.fileSegment(
                     forFileOffset: fileOffset
@@ -971,6 +1122,10 @@ extension MachOFile {
            let cache = self.cache {
             return cache.resolveRebase(at: fileOffset)
         }
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveRebase(at: fileOffset)
+        }
 
         guard let chainedFixup = dyldChainedFixups,
               let pointer = chainedFixup.pointer(forFileOffset: fileOffset, in: self) else {
@@ -987,6 +1142,10 @@ extension MachOFile {
            let cache = self.cache {
             return cache.resolveOptionalRebase(at: fileOffset)
         }
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveOptionalRebase(at: fileOffset)
+        }
 
         guard let chainedFixup = dyldChainedFixups,
               let pointer = chainedFixup.pointer(forFileOffset: fileOffset, in: self, skippingZeroValue: true) else {
@@ -1001,6 +1160,10 @@ extension MachOFile {
     public func resolveBind(
         at fileOffset: UInt64
     ) -> (DyldChainedImport, addend: UInt64)? {
+        if isLoadedFromFileset,
+           let fileset = self.fileset {
+            return fileset.resolveBind(at: fileOffset)
+        }
         guard let chainedFixup = dyldChainedFixups,
               let pointer = chainedFixup.pointer(forFileOffset: fileOffset, in: self),
               let (ordinal, addend) = pointer.bindOrdinalAndAddend(for: self) else {
@@ -1046,13 +1209,15 @@ extension MachOFile {
         of vmaddr: UInt64,
         in segments: Segments
     ) -> UInt64? where Segments.Element: SegmentCommandProtocol {
+        let isHighHalfAddress = vmaddr >= 0xFFFF_0000_0000_0000
         for segment in segments {
-            let segmentVMAddr = UInt64(segment.virtualMemoryAddress)
+            let segmentVMAddr = segment.unsignedVirtualMemoryAddress
             if segmentVMAddr <= vmaddr,
-               vmaddr < segmentVMAddr + UInt64(segment.virtualMemorySize) {
-                return vmaddr + UInt64(segment.fileOffset) - segmentVMAddr
+               vmaddr - segmentVMAddr < segment.unsignedVirtualMemorySize {
+                return vmaddr - segmentVMAddr + segment.unsignedFileOffset
             }
-            if vmaddr < segmentVMAddr,
+            if !isHighHalfAddress,
+               vmaddr < segmentVMAddr,
                segment.segmentName == SEG_TEXT {
                 return vmaddr
             }
