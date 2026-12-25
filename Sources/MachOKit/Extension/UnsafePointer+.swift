@@ -84,6 +84,9 @@ extension UnsafePointer<UInt8> {
     /// (value, size), or `nil` if truncated within `maxSize` or overflowing 64 bits
     ///
     /// Like ld64/dyld, values are decoded as 64-bit and truncated to `Int` on 32-bit hosts.
+    ///
+    /// ld writes a negative bind addend as the unsigned LEB128 of its 64 bits. Its tenth
+    /// byte is 1, bit 63 alone, instead of a repeated sign. dyld reads it, and so does this.
     @_spi(Support)
     public func readSLEB128(maxSize: Int) -> (Int, Int)? {
         var value: Int64 = 0
@@ -100,7 +103,8 @@ extension UnsafePointer<UInt8> {
             let slice = byte >= 128
                 ? Int64(byte & 0x7F)
                 : Int64(Int8(bitPattern: byte << 1) >> 1)
-            guard (slice << shift) >> shift == slice else { return nil }
+            let isTopBitOfUnsignedEncoding = shift == 63 && byte == 1
+            guard isTopBitOfUnsignedEncoding || (slice << shift) >> shift == slice else { return nil }
 
             value |= slice << shift
             shift += 7

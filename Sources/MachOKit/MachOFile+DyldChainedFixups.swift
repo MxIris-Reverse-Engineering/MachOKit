@@ -176,14 +176,15 @@ extension MachOFile.DyldChainedFixups {
         }
         let pageSize = Int(startsInSegment.page_size)
         let pageStart = offset / pageSize * pageSize
-        let width = pointerFormat.is64Bit ? 8 : 4
         _ = DyldChainedFixupPointer.walkChain(
             startOffset: offset,
             pointerOffsetBias: numericCast(startsInSegment.segment_offset),
             pointerFormat: pointerFormat,
             pointers: &pointers
         ) { offset in
-            guard offset - pageStart <= pageSize - width else { return nil }
+            // A chain stays in its page, but its last slot may run into the
+            // next one: a stride of four bytes lets eight bytes start there.
+            guard offset - pageStart < pageSize else { return nil }
             return _fixupInfo(
                 at: offset,
                 in: pagesFileSlice,
@@ -392,7 +393,8 @@ extension MachOFile.DyldChainedFixups {
         let width = pointerFormat.is64Bit ? 8 : 4
         let stride = pointerFormat.stride
         while chainOffset <= targetSegmentOffset {
-            guard chainOffset - pageStart <= pageSize - width else { return nil }
+            // As in `walkChain`, the last slot may run into the next page.
+            guard chainOffset - pageStart < pageSize else { return nil }
 
             if chainOffset == targetSegmentOffset {
                 guard let fixupInfo = _fixupInfo(

@@ -69,6 +69,21 @@ final class BoundedLEB128Tests: XCTestCase {
         }
     }
 
+    /// ld writes the negative addend of a bind as the unsigned LEB128 of its 64
+    /// bits, and dyld reads it back.
+    func testSLEB128AcceptsUnsignedEncodingOfNegativeValue() {
+        let vectors: [([UInt8], Int64)] = [
+            ([0xFC] + [UInt8](repeating: 0xFF, count: 8) + [0x01], -4),
+            ([UInt8](repeating: 0xFF, count: 9) + [0x01], -1),
+            ([UInt8](repeating: 0x80, count: 9) + [0x01], .min)
+        ]
+        for (bytes, value) in vectors {
+            let actual = sleb(bytes + [0xFF, 0xFF])
+            XCTAssertEqual(actual?.0, Int(truncatingIfNeeded: value), "\(bytes)")
+            XCTAssertEqual(actual?.1, bytes.count, "\(bytes)")
+        }
+    }
+
     func testSLEB128RejectsTruncation() {
         XCTAssertNil(sleb([]))
         XCTAssertNil(sleb([0x80]))
@@ -77,8 +92,9 @@ final class BoundedLEB128Tests: XCTestCase {
     }
 
     func testSLEB128RejectsOverflow() {
-        // The 10th byte may only repeat the sign bit
-        XCTAssertNil(sleb([UInt8](repeating: 0x80, count: 9) + [0x01]))
+        // The 10th byte may only repeat the sign bit, or be bit 63 of an
+        // unsigned encoding (testSLEB128AcceptsUnsignedEncodingOfNegativeValue)
+        XCTAssertNil(sleb([UInt8](repeating: 0x80, count: 9) + [0x02]))
         XCTAssertNil(sleb([UInt8](repeating: 0x80, count: 9) + [0x7E]))
         XCTAssertNil(sleb([UInt8](repeating: 0xFF, count: 10)))
         XCTAssertNil(sleb([UInt8](repeating: 0x80, count: 10) + [0x00]))
@@ -157,6 +173,31 @@ extension BoundedLEB128Tests {
         XCTAssertNil(bind([timesSkipping, 0x01]))
         // unknown BIND_OPCODE_THREADED subopcode
         XCTAssertNil(bind([threaded | 0x02]))
+    }
+
+    /// The opcodes ld writes for `int *pointer = &importedTable[-1]`, followed by
+    /// another bind: an addend that cannot be read ends the whole stream.
+    func testNegativeAddendDoesNotEndTheBinds() {
+        let bytes: [UInt8] = [
+            UInt8(BindOpcode.set_symbol_trailing_flags_imm.rawValue), 0x5F, 0x61, 0x00,
+            UInt8(BindOpcode.set_type_imm.rawValue) | 1,
+            UInt8(BindOpcode.set_segment_and_offset_uleb.rawValue), 0x10,
+            UInt8(BindOpcode.set_addend_sleb.rawValue), 0xFC
+        ] + [UInt8](repeating: 0xFF, count: 8) + [
+            0x01,
+            UInt8(BindOpcode.do_bind.rawValue),
+            UInt8(BindOpcode.set_addend_sleb.rawValue), 0x08,
+            UInt8(BindOpcode.do_bind.rawValue),
+            UInt8(BindOpcode.done.rawValue)
+        ]
+        let operations = MachOFile.BindOperations(
+            data: Data(bytes),
+            bindOffset: 0,
+            bindSize: bytes.count
+        )
+        let bindings = operations.bindings(is64Bit: true, segmentSizes: [0x1000])
+        XCTAssertEqual(bindings.map(\.addend), [-4, 8])
+        XCTAssertEqual(bindings.map(\.segmentOffset), [0x10, 0x18])
     }
 
     func testAddAddrAcceptsNegativeDelta() {
