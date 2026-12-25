@@ -56,7 +56,7 @@ public protocol MachORepresentable {
 
     /// The preferred unslid virtual address at which the Mach-O header is loaded.
     ///
-    /// This is normally the virtual memory address of the `__TEXT` segment.
+    /// This is the virtual memory address of the `__TEXT` segment, or `nil` if that segment is absent.
     var preferredLoadAddress: UInt64? { get }
 
     /// List of sections in all segments
@@ -1028,7 +1028,7 @@ extension MachORepresentable {
         case .arm:
             return 0x7FFFFFFF
         case .arm64:
-            if let platform = loadCommands.info(of: LoadCommand.buildVersion)?.platform {
+            if let platform = loadCommands.buildVersion?.platform {
                 if [
                     .macOS,
                     .driverKit
@@ -1060,7 +1060,7 @@ extension MachORepresentable {
 extension MachORepresentable {
     private var isMacOS: Bool? {
         let loadCommands = loadCommands
-        if let platform = loadCommands.info(of: LoadCommand.buildVersion)?.platform  {
+        if let platform = loadCommands.buildVersion?.platform  {
             return [
                 .macOS,
                 .macOSExclaveKit,
@@ -1070,13 +1070,13 @@ extension MachORepresentable {
                 platform
             )
         }
-        if loadCommands.info(of: LoadCommand.versionMinMacosx) != nil {
+        if loadCommands.versionMin(.versionMinMacosx) != nil {
             return true
         }
 
-        if loadCommands.info(of: LoadCommand.versionMinIphoneos) != nil ||
-            loadCommands.info(of: LoadCommand.versionMinWatchos) != nil ||
-            loadCommands.info(of: LoadCommand.versionMinTvos) != nil {
+        if loadCommands.versionMin(.versionMinIphoneos) != nil ||
+            loadCommands.versionMin(.versionMinWatchos) != nil ||
+            loadCommands.versionMin(.versionMinTvos) != nil {
             return false
         }
 

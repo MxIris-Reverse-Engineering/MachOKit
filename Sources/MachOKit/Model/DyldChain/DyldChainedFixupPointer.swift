@@ -9,6 +9,8 @@
 import Foundation
 
 public struct DyldChainedFixupPointer: Sendable {
+    /// The fixup's location. For Mach-O chained fixups, this is a VM offset
+    /// relative to the image's preferred load address.
     public let offset: Int
     public let fixupInfo: DyldChainedFixupPointerInfo
 
@@ -163,15 +165,11 @@ extension DyldChainedFixupPointer {
                 targetSegOffset = rebase.layout.targetSegOffset
                 targetSegIndex = rebase.layout.targetSegIndex
             }
-            let segments = machO.segments
-            guard targetSegIndex < segments.count else {
-                return nil
-            }
-            let segment = segments[numericCast(targetSegIndex)]
-            guard let segmentOffset = Self.runtimeOffset(
-                of: numericCast(segment.virtualMemoryAddress),
-                preferedLoadAddress: preferedLoadAddress
-            ) else {
+            guard let segment = machO.segments.element(at: numericCast(targetSegIndex)),
+                  let segmentOffset = Self.runtimeOffset(
+                    of: numericCast(segment.virtualMemoryAddress),
+                    preferedLoadAddress: preferedLoadAddress
+                  ) else {
                 return nil
             }
             let (runtimeOffset, overflow) = segmentOffset

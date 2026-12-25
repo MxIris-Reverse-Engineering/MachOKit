@@ -9,6 +9,8 @@ final class DyldChainedMultiStartTests: XCTestCase {
     func testMultipleChainsKeepTheirPageOffsets() throws {
         try checkFixture(fixture()) { fixups, segment, machO in
             XCTAssertEqual(fixups.pages(of: segment).map(\.offset), [0x8002, 0x20])
+            XCTAssertNil(machO.preferredLoadAddress)
+            XCTAssertEqual(fixups.pointer(forUnslidAddress: 0x1010, in: machO)?.offset, 0x1010)
             let pointers = fixups.pointers(of: segment, in: machO)
             XCTAssertEqual(pointers.map(\.offset), [0x1010, 0x1020, 0x1040, 0x2020])
             XCTAssertEqual(pointers.compactMap { $0.fixupInfo.rebase?.target }, [0x1100, 0x1200, 0x1300, 0x1400])
@@ -56,9 +58,10 @@ final class DyldChainedMultiStartTests: XCTestCase {
     }
 
     func testTruncatedPageStopsBeforeReadingPastTheFile() throws {
-        var data = fixture()
-        // Point the page buffer near EOF, where a complete pointer cannot fit.
-        store(UInt64(data.count - 2), in: &data, at: payloadOffset + segmentStartsOffset + 8)
+        var data = fixture(firstPage: 0x10)
+        // Leave only two bytes of the four-byte pointer at page offset 0x10.
+        let fileOffsetField = MemoryLayout<mach_header>.size + SegmentCommand.layoutOffset(of: \.fileoff)
+        store(UInt32(data.count - 0x10 - 2), in: &data, at: fileOffsetField)
         try checkFixture(data) { fixups, segment, machO in
             XCTAssertTrue(fixups.pointers(of: segment, in: machO).isEmpty)
             XCTAssertNil(fixups.pointer(for: segment.segment_offset + 0x10, in: machO))
@@ -123,16 +126,26 @@ final class DyldChainedMultiStartTests: XCTestCase {
         header.magic = UInt32(MH_MAGIC)
         header.cputype = CPU_TYPE_ARM
         header.filetype = UInt32(MH_OBJECT)
-        header.ncmds = 1
-        header.sizeofcmds = UInt32(MemoryLayout<linkedit_data_command>.size)
+        header.ncmds = 2
+        header.sizeofcmds = UInt32(MemoryLayout<segment_command>.size + MemoryLayout<linkedit_data_command>.size)
         store(header, in: &data, at: 0)
+
+        let segmentCommandOffset = MemoryLayout<mach_header>.size
+        var segmentCommand = segment_command()
+        segmentCommand.cmd = UInt32(LC_SEGMENT)
+        segmentCommand.cmdsize = UInt32(MemoryLayout<segment_command>.size)
+        segmentCommand.vmaddr = 0x1000
+        segmentCommand.vmsize = 0x2000
+        segmentCommand.fileoff = 0x1000
+        segmentCommand.filesize = 0x2000
+        store(segmentCommand, in: &data, at: segmentCommandOffset)
 
         var command = linkedit_data_command()
         command.cmd = UInt32(LC_DYLD_CHAINED_FIXUPS)
-        command.cmdsize = header.sizeofcmds
+        command.cmdsize = UInt32(MemoryLayout<linkedit_data_command>.size)
         command.dataoff = UInt32(payloadOffset)
         command.datasize = UInt32(payloadSize)
-        store(command, in: &data, at: MemoryLayout<mach_header>.size)
+        store(command, in: &data, at: segmentCommandOffset + Int(segmentCommand.cmdsize))
 
         var fixups = DyldChainedFixupsHeader.Layout()
         fixups.starts_offset = 28

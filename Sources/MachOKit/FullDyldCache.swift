@@ -162,7 +162,7 @@ extension FullDyldCache {
         _mappingInfos
     }
 
-    /// Sequence of mapping and slide infos
+    /// Sequence of mapping and slide infos, including records derived from legacy headers.
     public var mappingAndSlideInfos: [DyldCacheMappingAndSlideInfo]? {
         _mappingAndSlideInfos
     }
