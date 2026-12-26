@@ -42,8 +42,10 @@ public enum DyldChainedFixupPointerInfo: Sendable {
 }
 
 extension DyldChainedFixupPointerInfo {
+    /// Decodes a pointer using a format of the matching bit width.
+    /// Returns `nil` when the format does not match the raw value width.
     @inline(__always)
-    init?(
+    public init?(
         rawValue: UInt64,
         pointerFormat: DyldChainedFixupPointerFormat
     ) {
@@ -75,8 +77,10 @@ extension DyldChainedFixupPointerInfo {
         }
     }
 
+    /// Decodes a pointer using a format of the matching bit width.
+    /// Returns `nil` when the format does not match the raw value width.
     @inline(__always)
-    init?(
+    public init?(
         rawValue: UInt32,
         pointerFormat: DyldChainedFixupPointerFormat
     ) {
@@ -132,6 +136,14 @@ extension DyldChainedFixupPointerInfo {
         case let .arm64e_shared_cache(info): info.next
         case let .arm64e_segmented(info): info.next
         }
+    }
+
+    /// Distance in bytes from this pointer to the next one in the chain.
+    ///
+    /// This is `next` scaled by the ``DyldChainedFixupPointerFormat/stride``
+    /// of the pointer format. `0` means this is the last pointer in the chain.
+    public var nextOffset: Int {
+        next * pointerFormat.stride
     }
 
     public var type: ContentType {
@@ -196,5 +208,37 @@ extension DyldChainedFixupPointerInfo {
     public enum ContentType: Sendable {
         case bind
         case rebase
+    }
+}
+
+extension DyldChainedFixupPointerInfo {
+    /// Reads only the `next` field of a raw pointer, without decoding the rest.
+    ///
+    /// Every kind of pointer in a format (rebase, bind, auth) keeps `next`
+    /// at the same bits, so it is read through the format's rebase layout.
+    /// For 32-bit formats, only the low 32 bits of `rawValue` are used.
+    @inline(__always)
+    static func next(
+        ofRawValue rawValue: UInt64,
+        pointerFormat: DyldChainedFixupPointerFormat
+    ) -> Int {
+        switch pointerFormat {
+        case .arm64e, .arm64e_kernel, .arm64e_userland, .arm64e_firmware, .arm64e_userland24:
+            DyldChainedPtrArm64eRebase(layout: autoBitCast(rawValue)).next
+        case .arm64e_shared_cache:
+            DyldChainedPtrArm64eSharedCacheRebase(layout: autoBitCast(rawValue)).next
+        case .arm64e_segmented:
+            DyldChainedPtrArm64eSegmentedRebase(layout: autoBitCast(rawValue)).next
+        case ._64, ._64_offset:
+            DyldChainedPtr64Rebase(layout: autoBitCast(rawValue)).next
+        case ._64_kernel_cache, .x86_64_kernel_cache:
+            DyldChainedPtr64KernelCacheRebase(layout: autoBitCast(rawValue)).next
+        case ._32:
+            DyldChainedPtr32Rebase(layout: autoBitCast(UInt32(truncatingIfNeeded: rawValue))).next
+        case ._32_cache:
+            DyldChainedPtr32CacheRebase(layout: autoBitCast(UInt32(truncatingIfNeeded: rawValue))).next
+        case ._32_firmware:
+            DyldChainedPtr32FirmwareRebase(layout: autoBitCast(UInt32(truncatingIfNeeded: rawValue))).next
+        }
     }
 }

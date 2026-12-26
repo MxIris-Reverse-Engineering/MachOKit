@@ -82,9 +82,9 @@ extension ObjCHeaderOptimizationRW64 {
             "entsize is smaller than HeaderInfo"
         )
         let offset: UInt64 = numericCast(offset + layoutSize)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -149,9 +149,9 @@ extension ObjCHeaderOptimizationRW32 {
             "entsize is smaller than HeaderInfo"
         )
         let offset: UInt64 = numericCast(offset + layoutSize)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }

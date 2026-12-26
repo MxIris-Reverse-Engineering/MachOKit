@@ -32,10 +32,9 @@ public struct AotCache {
 
     public init(url: URL) throws {
         self.url = url
-        let fileHandle = try File.open(
-            url: url,
-            isWritable: false
-        )
+        let fileHandle = try FileIOError.rethrowingSystemErrors {
+            try File.open(url: url, isWritable: false)
+        }
         fileHandle.closeDescriptorAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(

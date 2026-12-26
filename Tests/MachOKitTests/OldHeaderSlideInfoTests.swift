@@ -170,13 +170,13 @@ final class OldHeaderSlideInfoTests: XCTestCase {
         XCTAssertEqual(cache.resolveRebase(at: numericCast(Layout.dataOffset + 8)), 0)
     }
 
-    /// The first version keeps a pointer as it is, and its reader reads the
-    /// four bytes of a 32-bit one: half an address of a 64-bit cache is none.
-    func testPointersOf64BitsOfTheFirstVersionAreNotRead() throws {
+    /// The first version keeps a pointer as it is, as wide as the cache's CPU
+    /// has them: half an address of a 64-bit cache would be none.
+    func testPointersOf64BitsOfTheFirstVersionResolve() throws {
         let slideInfo1 = Self.bytes(of: [UInt32(1), UInt32(24), UInt32(0), UInt32(24), UInt32(0), UInt32(128)])
         try writeCache(cpuSubtype: "dyld_v1  x86_64", slideInfo: slideInfo1, slots: [UInt64(0x7FFF_9000_1234)], regionStart: 0)
 
-        XCTAssertNil(resolved(slotAt: 0, in: try DyldCache(url: cacheURL)))
+        XCTAssertEqual(resolved(slotAt: 0, in: try DyldCache(url: cacheURL)), 0x7FFF_9000_1234)
     }
 
     /// The third, of arm64e caches: plain pointers, and authenticated ones

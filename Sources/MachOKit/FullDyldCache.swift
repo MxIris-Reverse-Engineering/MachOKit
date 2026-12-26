@@ -101,10 +101,9 @@ public class FullDyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable 
             throw CocoaError.corruptFile(at: url)
         }
 
-        let fileHandle: File = try .open(
-            urls: urls,
-            isWritable: false
-        )
+        let fileHandle = try FileIOError.rethrowingSystemErrors {
+            try File.open(urls: urls, isWritable: false)
+        }
         fileHandle.closeDescriptorsAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
@@ -181,7 +180,7 @@ extension FullDyldCache {
         _mappingInfos
     }
 
-    /// Sequence of mapping and slide infos
+    /// Sequence of mapping and slide infos, including records derived from legacy headers.
     public var mappingAndSlideInfos: [DyldCacheMappingAndSlideInfo]? {
         _mappingAndSlideInfos
     }

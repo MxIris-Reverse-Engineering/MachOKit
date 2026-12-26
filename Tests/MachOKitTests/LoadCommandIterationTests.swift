@@ -227,4 +227,57 @@ final class LoadCommandIterationTests: XCTestCase {
         )
         XCTAssertEqual(commands.map(\.type), [.uuid])
     }
+
+    // MARK: - Walks for one type
+
+    /// `segments`, `text64`, `symtab` and their like walk the raw headers
+    /// instead of decoding every command. That walk has to reach the same
+    /// commands, or a list with an unknown one would still lose its symbols.
+    func testTheWalkForOneTypeReachesWhatTheDecodingWalkDoes() throws {
+        for byteOrder in ByteOrder.allCases {
+            let lists = [Self.listWithAnUnknownCommand(byteOrder: byteOrder)]
+                + [0, 4, 7, 4096].map { Self.listWithACommand(declaringSize: $0, byteOrder: byteOrder) }
+            for (index, bytes) in lists.enumerated() {
+                for numberOfCommands in 0 ... 3 {
+                    let message = "\(byteOrder), list \(index), \(numberOfCommands) commands"
+                    let commands = MachOFile.LoadCommands(
+                        data: Data(bytes),
+                        numberOfCommands: numberOfCommands,
+                        isSwapped: byteOrder.isSwapped
+                    )
+                    XCTAssertEqual(
+                        commands._uncheckedInfos(.uuid, as: UUIDCommand.self).map(\.offset),
+                        commands.infos(of: LoadCommand.uuid).map(\.offset),
+                        message
+                    )
+                    XCTAssertEqual(
+                        commands._uncheckedInfos(.sourceVersion, as: SourceVersionCommand.self).map(\.offset),
+                        commands.infos(of: LoadCommand.sourceVersion).map(\.offset),
+                        message
+                    )
+                }
+            }
+        }
+    }
+
+    func testTheWalkOfAnImageForOneTypeReachesWhatTheDecodingWalkDoes() throws {
+        let bytes = Self.listWithAnUnknownCommand(byteOrder: .native)
+        try bytes.withUnsafeBytes { buffer in
+            let start = try XCTUnwrap(buffer.baseAddress)
+            for sizeOfCommands in 0 ... bytes.count {
+                let commands = MachOImage.LoadCommands(
+                    start: start,
+                    numberOfCommands: 3,
+                    sizeOfCommands: sizeOfCommands
+                )
+                XCTAssertEqual(
+                    commands._uncheckedInfos(.sourceVersion, as: SourceVersionCommand.self).map(\.offset),
+                    commands.infos(of: LoadCommand.sourceVersion).map(\.offset),
+                    "sizeofcmds \(sizeOfCommands)"
+                )
+            }
+            let commands = MachOImage.LoadCommands(start: start, numberOfCommands: 3, sizeOfCommands: bytes.count)
+            XCTAssertEqual(commands._uncheckedInfos(.sourceVersion, as: SourceVersionCommand.self).map(\.offset), [56])
+        }
+    }
 }

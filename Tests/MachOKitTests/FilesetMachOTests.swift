@@ -539,7 +539,7 @@ final class FilesetMachOTests: XCTestCase {
         let fullWalkPointers = fixups.pointers(of: dataConstStarts, in: file)
         XCTAssertEqual(fullWalkPointers.map(\.offset), [Int(dataConstFileOffset + 0x10), Int(dataConstFileOffset + 0x80)])
 
-        let secondPointer = try XCTUnwrap(fixups.pointer(for: dataConstFileOffset + 0x80, in: file))
+        let secondPointer = try XCTUnwrap(fixups.pointer(forFileOffset: dataConstFileOffset + 0x80, in: file))
         XCTAssertEqual(secondPointer.offset, Int(dataConstFileOffset + 0x80))
         XCTAssertEqual(secondPointer.rebaseTargetRuntimeOffset(for: file), 0x2200)
     }
@@ -725,19 +725,28 @@ final class FilesetMachOTests: XCTestCase {
         let bootDataStarts = try XCTUnwrap(fixups.startsInSegments(of: startsInImage).first { $0.page_count > 0 })
 
         let fullWalk = fixups.pointers(of: bootDataStarts, in: file)
-        XCTAssertEqual(fullWalk.map(\.offset), [Int(bootDataFileOffset + 0x10), Int(bootDataFileOffset + 0x18)])
+        // A fixup states where it is in memory, whichever way it was found.
+        XCTAssertEqual(fullWalk.map(\.offset), [Int(bootDataVMOffset + 0x10), Int(bootDataVMOffset + 0x18)])
         XCTAssertEqual(fullWalk[0].rebaseTargetRuntimeOffset(for: file), expectedRuntimeOffset)
 
         let rangedWalk = fixups.pointers(inFileRange: bootDataFileOffset ..< (bootDataFileOffset + bootDataFileSize), in: file)
-        XCTAssertEqual(rangedWalk.map(\.offset), [Int(bootDataFileOffset + 0x10), Int(bootDataFileOffset + 0x18)])
+        XCTAssertEqual(rangedWalk.map(\.offset), [Int(bootDataVMOffset + 0x10), Int(bootDataVMOffset + 0x18)])
+        let secondOnly = fixups.pointers(inFileRange: bootDataFileOffset + 0x18 ..< bootDataFileOffset + 0x20, in: file)
+        XCTAssertEqual(secondOnly.map(\.offset), [Int(bootDataVMOffset + 0x18)])
 
         XCTAssertEqual(file.resolveRebase(at: bootDataFileOffset + 0x10), expectedRuntimeOffset)
         let resolvedBind = try XCTUnwrap(file.resolveBind(at: bootDataFileOffset + 0x18))
         XCTAssertEqual(fixups.symbolName(for: resolvedBind.0.info.nameOffset), importSymbolName)
 
         // The VM offset (0x14010) sits inside __CTF on disk and must NOT match __BOOTDATA's fixups.
-        XCTAssertNil(fixups.pointer(for: bootDataVMOffset + 0x10, in: file))
+        XCTAssertNil(fixups.pointer(forFileOffset: bootDataVMOffset + 0x10, in: file))
         XCTAssertNil(file.resolveRebase(at: bootDataVMOffset + 0x10))
+
+        // The three ways to name one slot find the same fixup.
+        let slotOffset = Int(bootDataVMOffset + 0x10)
+        XCTAssertEqual(fixups.pointer(for: bootDataVMOffset + 0x10, in: file)?.offset, slotOffset)
+        XCTAssertEqual(fixups.pointer(forFileOffset: bootDataFileOffset + 0x10, in: file)?.offset, slotOffset)
+        XCTAssertEqual(fixups.pointer(forUnslidAddress: bootDataAddress + 0x10, in: file)?.offset, slotOffset)
     }
 
     func testExternalDecompressedFilesetIfConfigured() throws {
@@ -759,5 +768,19 @@ final class FilesetMachOTests: XCTestCase {
         let range = dataConst.unsignedFileOffset ..< (dataConst.unsignedFileOffset + dataConst.unsignedFileSize)
         let kernelDataPointers = fixups.pointers(inFileRange: range, in: fileset)
         XCTAssertGreaterThan(kernelDataPointers.count, 100)
+
+        // The walk of the pages in the range finds what walking everything does there.
+        let baseAddress = try XCTUnwrap(fileset.preferredLoadAddress)
+        let offsetsInRange = fixups.startsInSegments(of: fixups.startsInImage)
+            .flatMap { fixups.pointers(of: $0, in: fileset) }
+            .map(\.offset)
+            .filter { offset in
+                fileset.fileOffset(of: baseAddress + UInt64(offset)).map(range.contains) ?? false
+            }
+        XCTAssertEqual(kernelDataPointers.map(\.offset), offsetsInRange)
+        for pointer in kernelDataPointers.prefix(100) {
+            let fileOffset = try XCTUnwrap(fileset.fileOffset(of: baseAddress + UInt64(pointer.offset)))
+            XCTAssertEqual(fixups.pointer(forFileOffset: fileOffset, in: fileset)?.offset, pointer.offset)
+        }
     }
 }

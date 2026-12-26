@@ -61,5 +61,19 @@ Rebase and bind data often references segment offsets, pointer locations, import
 ordinals, or encoded target values. Keep those values in their original
 coordinate system until a MachOKit API explicitly resolves them.
 
+The `offset` of a `DyldChainedFixupPointer` is a VM offset, relative to the
+image's preferred load address. It differs from the slot's file offset whenever
+an earlier segment ends in zero-fill memory. On a `MachOFile`, look a fixup up
+by the kind of position at hand:
+
+| Position | Method |
+| --- | --- |
+| VM offset | `pointer(for:in:)` |
+| File offset | `pointer(forFileOffset:in:)`, `pointers(inFileRange:in:)` |
+| Unslid address | `pointer(forUnslidAddress:in:)` |
+
+`resolveRebase(at:)`, `resolveOptionalRebase(at:)`, and `resolveBind(at:)` take
+file offsets.
+
 > Note: File-backed and memory-backed fixup readers expose similar operations,
 > but they read from different storage models.

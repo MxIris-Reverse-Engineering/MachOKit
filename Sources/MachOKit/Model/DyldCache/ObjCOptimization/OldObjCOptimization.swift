@@ -269,19 +269,22 @@ extension OldObjCOptimization {
         from address: UInt64,
         in machO: MachOFile
     ) -> Self? {
-        let fileOffset = if let cache = machO.cache {
+        let cache = machO.cache
+        let fileOffset = if let cache {
             cache.fileOffset(of: address)
         } else {
             machO.fileOffset(of: address)
         }
 
-        let offset = if let cache = machO.cache {
-            address - cache.mainCacheHeader.sharedRegionStart
+        guard let fileOffset else { return nil }
+        let offset: UInt64
+        if let cache {
+            guard let baseAddress = cache.mainCacheUnslidLoadAddress,
+                  address >= baseAddress else { return nil }
+            offset = address - baseAddress
         } else {
-            machO.fileOffset(of: address)
+            offset = fileOffset
         }
-
-        guard let fileOffset, let offset else { return nil }
 
         let version: UInt32 = machO.fileHandle.read(
             offset: fileOffset + numericCast(machO.headerStartOffset)
@@ -740,5 +743,149 @@ extension OldObjCOptimization15 {
             roOffset: numericCast(layout.headeropt_ro_offset),
             in: cache
         )
+    }
+}
+
+// MARK: Hash Tables
+
+extension OldObjCOptimization16 {
+    /// Precomputed selector table
+    ///
+    /// Returns nil if the table is placed in a subcache that `cache` does not contain.
+    /// Use `FullDyldCache` to resolve it across subcaches.
+    /// - Parameter cache: DyldCache to which `self` belongs
+    /// - Returns: selector hash table
+    public func selectorHashTable(
+        in cache: DyldCache
+    ) -> ObjCSelectorHashTable? {
+        guard let offset = _hashTableOffset(layout.selopt_offset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed selector table
+    /// - Parameter cache: FullDyldCache to which `self` belongs
+    /// - Returns: selector hash table
+    public func selectorHashTable(
+        in cache: FullDyldCache
+    ) -> ObjCSelectorHashTable? {
+        guard let offset = _hashTableOffset(layout.selopt_offset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed selector table
+    /// - Parameter cache: DyldCacheLoaded to which `self` belongs
+    /// - Returns: selector hash table
+    public func selectorHashTable(
+        in cache: DyldCacheLoaded
+    ) -> ObjCSelectorHashTable? {
+        guard let offset = _hashTableOffset(layout.selopt_offset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+}
+
+extension OldObjCOptimization16 {
+    /// Precomputed class table
+    ///
+    /// Returns nil if the table is placed in a subcache that `cache` does not contain.
+    /// Use `FullDyldCache` to resolve it across subcaches.
+    /// - Parameter cache: DyldCache to which `self` belongs
+    /// - Returns: class hash table
+    public func classHashTable(
+        in cache: DyldCache
+    ) -> ObjCClassHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesClassOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed class table
+    /// - Parameter cache: FullDyldCache to which `self` belongs
+    /// - Returns: class hash table
+    public func classHashTable(
+        in cache: FullDyldCache
+    ) -> ObjCClassHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesClassOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed class table
+    /// - Parameter cache: DyldCacheLoaded to which `self` belongs
+    /// - Returns: class hash table
+    public func classHashTable(
+        in cache: DyldCacheLoaded
+    ) -> ObjCClassHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesClassOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+}
+
+extension OldObjCOptimization16 {
+    /// Precomputed protocol table
+    ///
+    /// Returns nil if the table is placed in a subcache that `cache` does not contain.
+    /// Use `FullDyldCache` to resolve it across subcaches.
+    /// - Parameter cache: DyldCache to which `self` belongs
+    /// - Returns: protocol hash table
+    public func protocolHashTable(
+        in cache: DyldCache
+    ) -> ObjCProtocolHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesProtocolOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed protocol table
+    /// - Parameter cache: FullDyldCache to which `self` belongs
+    /// - Returns: protocol hash table
+    public func protocolHashTable(
+        in cache: FullDyldCache
+    ) -> ObjCProtocolHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesProtocolOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+
+    /// Precomputed protocol table
+    /// - Parameter cache: DyldCacheLoaded to which `self` belongs
+    /// - Returns: protocol hash table
+    public func protocolHashTable(
+        in cache: DyldCacheLoaded
+    ) -> ObjCProtocolHashTable? {
+        guard let offset = _hashTableOffset(layout.largeSharedCachesProtocolOffset),
+              let layout = cache._objcStringHashTableLayout(at: offset) else {
+            return nil
+        }
+        return .init(layout: layout, offset: offset)
+    }
+}
+
+extension OldObjCOptimization16 {
+    /// Offsets in `objc_opt_t` are relative to `objc_opt_t` itself.
+    /// - Parameter fieldOffset: offset from start of `objc_opt_t`
+    /// - Returns: offset from start address of main cache
+    private func _hashTableOffset(_ fieldOffset: Int32) -> Int? {
+        guard fieldOffset != 0 else { return nil }
+        return offset + numericCast(fieldOffset)
     }
 }

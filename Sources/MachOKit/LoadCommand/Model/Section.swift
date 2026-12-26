@@ -131,6 +131,11 @@ public struct Section: SectionProtocol {
     public typealias Layout = section
 
     public var layout: Layout
+
+    /// Creates a wrapper for the given C layout.
+    public init(layout: Layout) {
+        self.layout = layout
+    }
 }
 
 extension Section {
@@ -185,7 +190,7 @@ extension Section {
             guard let stubSize, stubSize > 0 else { return nil }
             return numericCast(layout.size) / stubSize
         } else {
-            return numericCast(layout.size) / MemoryLayout<pointer_t>.size
+            return numericCast(layout.size) / MemoryLayout<UInt32>.size
         }
     }
 
@@ -199,6 +204,11 @@ public struct Section64: SectionProtocol {
     public typealias Layout = section_64
 
     public var layout: Layout
+
+    /// Creates a wrapper for the given C layout.
+    public init(layout: Layout) {
+        self.layout = layout
+    }
 }
 
 extension Section64 {
@@ -253,7 +263,7 @@ extension Section64 {
             guard let stubSize, stubSize > 0 else { return nil }
             return numericCast(layout.size) / stubSize
         } else {
-            return numericCast(layout.size) / MemoryLayout<pointer_t>.size
+            return numericCast(layout.size) / MemoryLayout<UInt64>.size
         }
     }
 

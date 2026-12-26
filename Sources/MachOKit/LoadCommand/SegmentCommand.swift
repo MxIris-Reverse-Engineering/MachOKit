@@ -22,6 +22,20 @@ public protocol SegmentCommandProtocol: LoadCommandWrapper {
     var numberOfSections: Int { get }
     var flags: SegmentCommandFlags { get }
 
+    /// The segment's unslid virtual address range, including zero-fill memory.
+    /// Returns `nil` if the range cannot be represented.
+    var virtualMemoryRange: Range<UInt64>? { get }
+
+    /// The unslid virtual address range backed by the segment's file bytes.
+    /// Excludes zero-fill memory beyond `fileSize`.
+    /// Returns `nil` if the range cannot be represented.
+    var fileBackedVirtualMemoryRange: Range<UInt64>? { get }
+
+    /// The file-offset range described by the segment's `fileoff` and `filesize`.
+    /// No enclosing fat-file slice offset or runtime slide is added.
+    /// Returns `nil` if the range cannot be represented.
+    var fileRange: Range<UInt64>? { get }
+
     func startPtr(vmaddrSlide: Int) -> UnsafeRawPointer?
     func endPtr(vmaddrSlide: Int) -> UnsafeRawPointer?
     func sections(cmdsStart: UnsafeRawPointer) -> MemorySequence<SectionType>
@@ -49,30 +63,16 @@ extension SegmentCommandProtocol {
 }
 
 extension SegmentCommandProtocol {
-    /// The segment's unslid virtual address range, including zero-fill memory.
-    /// Returns `nil` if the range cannot be represented.
     public var virtualMemoryRange: Range<UInt64>? {
-        unsignedRange(start: unsignedVirtualMemoryAddress, size: unsignedVirtualMemorySize)
+        segmentRange(start: unsignedVirtualMemoryAddress, size: unsignedVirtualMemorySize)
     }
 
-    /// The unslid virtual address range backed by the segment's file bytes.
-    /// Excludes zero-fill memory beyond `fileSize`.
-    /// Returns `nil` if the range cannot be represented.
     public var fileBackedVirtualMemoryRange: Range<UInt64>? {
-        unsignedRange(start: unsignedVirtualMemoryAddress, size: unsignedFileSize)
+        segmentRange(start: unsignedVirtualMemoryAddress, size: unsignedFileSize)
     }
 
-    /// The file-offset range described by the segment's `fileoff` and `filesize`.
-    /// No enclosing fat-file slice offset or runtime slide is added.
-    /// Returns `nil` if the range cannot be represented.
     public var fileRange: Range<UInt64>? {
-        unsignedRange(start: unsignedFileOffset, size: unsignedFileSize)
-    }
-
-    private func unsignedRange(start: UInt64, size: UInt64) -> Range<UInt64>? {
-        let (end, overflow) = start.addingReportingOverflow(size)
-        guard !overflow else { return nil }
-        return start..<end
+        segmentRange(start: unsignedFileOffset, size: unsignedFileSize)
     }
 }
 
@@ -109,6 +109,18 @@ public struct SegmentCommand: SegmentCommandProtocol {
         numericCast(layout.filesize)
     }
 
+    public var virtualMemoryRange: Range<UInt64>? {
+        segmentRange(start: layout.vmaddr, size: layout.vmsize)
+    }
+
+    public var fileBackedVirtualMemoryRange: Range<UInt64>? {
+        segmentRange(start: layout.vmaddr, size: layout.filesize)
+    }
+
+    public var fileRange: Range<UInt64>? {
+        segmentRange(start: layout.fileoff, size: layout.filesize)
+    }
+
     public var maxProtection: VMProtection {
         .init(rawValue: layout.maxprot)
     }
@@ -125,7 +137,10 @@ public struct SegmentCommand: SegmentCommandProtocol {
         .init(rawValue: layout.flags)
     }
 
-    init(_ layout: Layout, offset: Int) {
+    /// Creates a command wrapper from its C layout.
+    /// - Parameter offset: Byte offset from the start of the load-command region,
+    ///   immediately after the Mach-O header.
+    public init(_ layout: Layout, offset: Int) {
         self.layout = layout
         self.offset = offset
     }
@@ -158,6 +173,18 @@ public struct SegmentCommand64: SegmentCommandProtocol {
         numericCast(layout.filesize)
     }
 
+    public var virtualMemoryRange: Range<UInt64>? {
+        segmentRange(start: layout.vmaddr, size: layout.vmsize)
+    }
+
+    public var fileBackedVirtualMemoryRange: Range<UInt64>? {
+        segmentRange(start: layout.vmaddr, size: layout.filesize)
+    }
+
+    public var fileRange: Range<UInt64>? {
+        segmentRange(start: layout.fileoff, size: layout.filesize)
+    }
+
     public var maxProtection: VMProtection {
         .init(rawValue: layout.maxprot)
     }
@@ -174,7 +201,10 @@ public struct SegmentCommand64: SegmentCommandProtocol {
         .init(rawValue: layout.flags)
     }
 
-    init(_ layout: Layout, offset: Int) {
+    /// Creates a command wrapper from its C layout.
+    /// - Parameter offset: Byte offset from the start of the load-command region,
+    ///   immediately after the Mach-O header.
+    public init(_ layout: Layout, offset: Int) {
         self.layout = layout
         self.offset = offset
     }
@@ -364,4 +394,11 @@ extension SegmentCommand64 {
             sections: sections
         )
     }
+}
+
+private func segmentRange<Word: BinaryInteger>(start: Word, size: Word) -> Range<UInt64>? {
+    guard let start = UInt64(exactly: start),
+          let size = UInt64(exactly: size) else { return nil }
+    let (end, overflow) = start.addingReportingOverflow(size)
+    return overflow ? nil : start..<end
 }

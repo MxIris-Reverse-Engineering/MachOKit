@@ -56,7 +56,7 @@ public protocol MachORepresentable {
 
     /// The preferred unslid virtual address at which the Mach-O header is loaded.
     ///
-    /// This is normally the virtual memory address of the `__TEXT` segment.
+    /// This is the virtual memory address of the `__TEXT` segment, or `nil` if that segment is absent.
     var preferredLoadAddress: UInt64? { get }
 
     /// List of sections in all segments
@@ -358,28 +358,37 @@ extension MachORepresentable {
         guard let bindOperations else {
             return []
         }
-        return bindOperations.bindings(is64Bit: is64Bit)
+        return bindOperations.bindings(is64Bit: is64Bit, segmentSizes: segmentSizes)
     }
 
     public var weakBindingSymbols: [BindingSymbol] {
         guard let weakBindOperations else {
             return []
         }
-        return weakBindOperations.bindings(is64Bit: is64Bit)
+        return weakBindOperations.bindings(is64Bit: is64Bit, segmentSizes: segmentSizes)
     }
 
     public var lazyBindingSymbols: [BindingSymbol] {
         guard let lazyBindOperations else {
             return []
         }
-        return lazyBindOperations.bindings(is64Bit: is64Bit)
+        return lazyBindOperations.bindings(is64Bit: is64Bit, segmentSizes: segmentSizes)
     }
 
     public var rebases: [Rebase] {
         guard let rebaseOperations else {
             return []
         }
-        return rebaseOperations.rebases(is64Bit: is64Bit)
+        return rebaseOperations.rebases(is64Bit: is64Bit, segmentSizes: segmentSizes)
+    }
+
+    /// Read from the layout directly, so that a `vmsize` beyond `Int.max` does not trap.
+    private var segmentSizes: [UInt] {
+        if is64Bit {
+            segments64.map { UInt(truncatingIfNeeded: $0.layout.vmsize) }
+        } else {
+            segments32.map { UInt($0.layout.vmsize) }
+        }
     }
 }
 
@@ -866,7 +875,6 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                     continue
                 }
                 let indirectSymbols = indirectSymbols[indirectSymbolIndex ..< indirectSymbolIndex + count]
-                    .filter { !$0.isAbsolute }
                 for (i, indirectSymbol) in indirectSymbols.enumerated() {
                     guard let index = indirectSymbol.index,
                           0 <= index && index < symbols.count else {
@@ -897,13 +905,13 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
             return nil
         }
         // https://github.com/apple-oss-distributions/ld64/blob/59a99ab60399c5e6c49e6945a9e1049c42b71135/src/other/dyldinfo.cpp#L2199
-        let extRelocBase: UInt64 = if header.cpuType == .x86_64 {
+        let extRelocBase: UInt64? = if header.cpuType == .x86_64 {
             if header.fileType == .kextBundle {
                 text.unsignedVirtualMemoryAddress
             } else {
                 segments.first(
                     where: { $0.initialProtection.contains(.write) }
-                )!.unsignedVirtualMemoryAddress
+                )?.unsignedVirtualMemoryAddress
             }
         } else { 0 }
 
@@ -911,7 +919,9 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
 
         let symbols = self.symbols
 
-        if let externalRelocations {
+        // An x86_64 image may have no writable segment. In that case only
+        // external relocations lack a base; indirect symbols are independent.
+        if let extRelocBase, let externalRelocations {
             for relocation in externalRelocations {
                 guard case let .general(info) = relocation.info else { continue }
                 guard let symbolIndex = info.symbolIndex,
@@ -952,7 +962,6 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                     continue
                 }
                 let indirectSymbols = indirectSymbols[indirectSymbolIndex ..< indirectSymbolIndex + count]
-                    .filter { !$0.isLocal }
                 for (i, indirectSymbol) in indirectSymbols.enumerated() {
                     guard let index = indirectSymbol.index,
                           0 <= index && index < symbols.count else {
@@ -1019,7 +1028,7 @@ extension MachORepresentable {
         case .arm:
             return 0x7FFFFFFF
         case .arm64:
-            if let platform = loadCommands.info(of: LoadCommand.buildVersion)?.platform {
+            if let platform = loadCommands.buildVersion?.platform {
                 if [
                     .macOS,
                     .driverKit
@@ -1095,7 +1104,7 @@ extension MachORepresentable {
 extension MachORepresentable {
     private var isMacOS: Bool? {
         let loadCommands = loadCommands
-        if let platform = loadCommands.info(of: LoadCommand.buildVersion)?.platform  {
+        if let platform = loadCommands.buildVersion?.platform  {
             return [
                 .macOS,
                 .macOSExclaveKit,
@@ -1105,13 +1114,13 @@ extension MachORepresentable {
                 platform
             )
         }
-        if loadCommands.info(of: LoadCommand.versionMinMacosx) != nil {
+        if loadCommands.versionMin(.versionMinMacosx) != nil {
             return true
         }
 
-        if loadCommands.info(of: LoadCommand.versionMinIphoneos) != nil ||
-            loadCommands.info(of: LoadCommand.versionMinWatchos) != nil ||
-            loadCommands.info(of: LoadCommand.versionMinTvos) != nil {
+        if loadCommands.versionMin(.versionMinIphoneos) != nil ||
+            loadCommands.versionMin(.versionMinWatchos) != nil ||
+            loadCommands.versionMin(.versionMinTvos) != nil {
             return false
         }
 

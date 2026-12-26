@@ -30,9 +30,9 @@ extension _OldObjCOptimizationProtocol {
             return nil
         }
         let offset: UInt64 = numericCast(offset) + numericCast(rwOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -51,9 +51,9 @@ extension _OldObjCOptimizationProtocol {
             return nil
         }
         let offset: UInt64 = numericCast(offset) + numericCast(rwOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -112,9 +112,9 @@ extension _OldObjCOptimizationProtocol {
             return nil
         }
         let offset: UInt64 = numericCast(offset) + numericCast(roOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }
@@ -133,9 +133,9 @@ extension _OldObjCOptimizationProtocol {
             return nil
         }
         let offset: UInt64 = numericCast(offset) + numericCast(roOffset)
-        let sharedRegionStart = cache.mainCacheHeader.sharedRegionStart
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
         guard let resolvedOffset = cache.fileOffset(
-            of: sharedRegionStart + offset
+            of: baseAddress + offset
         ) else {
             return nil
         }

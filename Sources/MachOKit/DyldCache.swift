@@ -92,10 +92,9 @@ public class DyldCache: DyldCacheRepresentable, _DyldCacheFileRepresentable {
     /// - Important: Use ``init(subcacheUrl:mainCacheHeader:)`` to load sub cache
     public init(url: URL) throws {
         self.url = url
-        let fileHandle = try File.open(
-            url: url,
-            isWritable: false
-        )
+        let fileHandle = try FileIOError.rethrowingSystemErrors {
+            try File.open(url: url, isWritable: false)
+        }
         fileHandle.closeDescriptorAfterMapping()
         self.fileHandle = fileHandle
         self._fileHandleIdentity = FileHandleIdentityStore.identity(
@@ -300,6 +299,9 @@ extension DyldCache {
         header: DyldCacheHeader
     ) -> [DyldCacheMappingAndSlideInfo]? {
         guard let mappingInfos else { return nil }
+        // The oldest headers end before the fields themselves.
+        let hasSlideInfo = header.hasProperty(\.slideInfoSizeUnused)
+            && header.slideInfoOffsetUnused > 0 && header.slideInfoSizeUnused > 0
         return mappingInfos.enumerated().map { index, mappingInfo in
             var layout = dyld_cache_mapping_and_slide_info()
             layout.address = mappingInfo.address
@@ -307,7 +309,8 @@ extension DyldCache {
             layout.fileOffset = mappingInfo.fileOffset
             layout.maxProt = mappingInfo.layout.maxProt
             layout.initProt = mappingInfo.layout.initProt
-            if index == 1 {
+            // https://github.com/apple-oss-distributions/dyld/blob/fd8d0c4d52320ebf64db34f3cb280310d905c5ae/common/DyldSharedCache.cpp#L1870-L1875
+            if index == 1, hasSlideInfo {
                 layout.slideInfoFileOffset = header.slideInfoOffsetUnused
                 layout.slideInfoFileSize = header.slideInfoSizeUnused
             }
@@ -361,7 +364,10 @@ extension DyldCache {
         _mappingInfos
     }
 
-    /// Sequence of mapping and slide infos
+    /// Sequence of mapping and slide infos.
+    ///
+    /// For legacy caches, this derives the records from the mapping table and
+    /// attaches the header's slide info to the second mapping (the DATA region).
     public var mappingAndSlideInfos: [DyldCacheMappingAndSlideInfo]? {
         _mappingAndSlideInfos
     }
@@ -543,5 +549,27 @@ extension DyldCache {
     /// `resolveOptionalRebase` differs from `resolveRebase` in that rebasing may or may not actually take place.
     public func resolveOptionalRebase(at offset: UInt64) -> UInt64? {
         _resolveRebase(at: offset, skipsZeroValue: true)
+    }
+}
+
+extension DyldCache {
+    /// Returns a slice starting at an unslid address in this cache hierarchy.
+    /// The slice is limited by `maximumLength`, the containing mapping, and the backing file.
+    internal func fileSlice(
+        atUnslidAddress address: UInt64,
+        maximumLength: UInt64
+    ) throws -> File.FileSlice? {
+        guard let located = try locateValue({ $0.mappingInfo(for: address) }) else {
+            return nil
+        }
+        let mapping = located.value
+        let file = located.cache.fileHandle
+        let displacement = address - mapping.address
+        let (offset, overflow) = mapping.fileOffset.addingReportingOverflow(displacement)
+        guard !overflow, let fileOffset = Int(exactly: offset), fileOffset < file.size else {
+            return nil
+        }
+        let length = min(maximumLength, mapping.size - displacement, UInt64(file.size - fileOffset))
+        return try file.fileSlice(offset: fileOffset, length: Int(length))
     }
 }

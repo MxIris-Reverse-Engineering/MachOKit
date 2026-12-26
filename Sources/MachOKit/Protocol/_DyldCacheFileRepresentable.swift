@@ -28,6 +28,20 @@ where MappingInfos == [DyldCacheMappingInfo],
 }
 
 extension _DyldCacheFileRepresentable {
+    /// Unslid VM address from which cache-wide offsets are measured.
+    var mainCacheUnslidLoadAddress: UInt64? {
+        let mainHeader = mainCacheHeader
+        if mainHeader.hasProperty(\.sharedRegionStart) {
+            return mainHeader.sharedRegionStart
+        }
+
+        // A cache without sharedRegionStart is a single file, so its first
+        // mapping starts at the unslid base address of the main cache.
+        return mappingInfos?.first?.address
+    }
+}
+
+extension _DyldCacheFileRepresentable {
     @inline(__always)
     public func mappingInfo(for address: UInt64) -> DyldCacheMappingInfo? {
         guard let mappings = mappingInfos else { return nil }
@@ -92,68 +106,64 @@ extension _DyldCacheFileRepresentable {
         at offset: UInt64,
         skipsZeroValue: Bool
     ) -> UInt64? {
-        guard let mapping = mappingAndSlideInfo(forFileOffset: offset) else {
-            return nil
-        }
-        guard let slideInfo = mapping.slideInfo(in: self) else {
-            let version = mapping.slideInfoVersion(in: self) ?? .none
-            if version == .none {
-                if cpu.is64Bit {
-                    let value: UInt64 = fileHandle.read(offset: offset)
-                    guard !skipsZeroValue || value != 0 else { return nil }
-                    return value
-                } else {
-                    let value: UInt32 = fileHandle.read(offset: offset)
-                    guard !skipsZeroValue || value != 0 else { return nil }
-                    return numericCast(value)
-                }
-            } else {
-                return nil
-            }
+        guard let mapping = mappingAndSlideInfo(forFileOffset: offset) else { return nil }
+
+        let version: DyldCacheSlideInfo.Version
+        if mapping.slideInfoFileOffset == 0 {
+            version = .none
+        } else {
+            guard let storedVersion = mapping._slideInfoVersion(in: self) else { return nil }
+            version = storedVersion
         }
 
-        let unslidLoadAddress = mainCacheHeader.sharedRegionStart
+        let slideInfo: DyldCacheSlideInfo?
+        if version == .none {
+            slideInfo = nil
+        } else {
+            guard let info = mapping._slideInfo(version: version, in: self) else { return nil }
+            slideInfo = info
+        }
+        let bytesInMapping = mapping.size - (offset - mapping.fileOffset)
+
+        let reads64BitPointer: Bool
+        switch slideInfo {
+        case nil, .v1, .v2:
+            reads64BitPointer = cpu.is64Bit
+        case .v3, .v5:
+            reads64BitPointer = true
+        case .v4:
+            reads64BitPointer = false
+        }
+        let pointerSize = reads64BitPointer ? MemoryLayout<UInt64>.size : MemoryLayout<UInt32>.size
+        guard bytesInMapping >= UInt64(pointerSize),
+              let fileOffset = Int(exactly: offset),
+              let region = try? fileHandle.unsafeRegion(at: fileOffset),
+              region.count >= pointerSize else {
+            return nil
+        }
+        let rawValue = reads64BitPointer
+            ? region.pointer.loadUnaligned(as: UInt64.self)
+            : UInt64(region.pointer.loadUnaligned(as: UInt32.self))
+        guard !skipsZeroValue || rawValue != 0 else { return nil }
 
         let runtimeOffset: UInt64
         let onDiskDylibChainedPointerBaseAddress: UInt64
         switch slideInfo {
-        case .v1:
-            // Its pointers are read here as the four bytes of a 32-bit
-            // cache's. No 64-bit cache with it is known to check against: an
-            // Intel Mac's of the first releases that had one.
-            guard !cpu.is64Bit else { return nil }
-            let value: UInt32 = fileHandle.read(offset: offset)
-            guard !skipsZeroValue || value != 0 else { return nil }
-            // A slot holding no pointer can sit below the region start.
-            let (_runtimeOffset, overflow) = UInt64(value)
-                .subtractingReportingOverflow(unslidLoadAddress)
-            guard !overflow else { return nil }
-            runtimeOffset = _runtimeOffset
-            onDiskDylibChainedPointerBaseAddress = unslidLoadAddress
+        case nil, .v1:
+            return rawValue
 
         case let .v2(slideInfo):
-            // A 32-bit cache has it too, that of iOS 10 on armv7s: four bytes
-            // a pointer, and a mask and a base of its own.
-            let rawValue: UInt64
-            if cpu.is64Bit {
-                rawValue = fileHandle.read(offset: offset)
-            } else {
-                let value: UInt32 = fileHandle.read(offset: offset)
-                rawValue = numericCast(value)
-            }
-            let value = rawValue & ~slideInfo.delta_mask
-            // No base is added to a null pointer.
-            guard value != 0 else { return skipsZeroValue ? nil : 0 }
-            runtimeOffset = value
+            runtimeOffset = rawValue & ~slideInfo.delta_mask
+            // A null pointer can still encode the delta to the next entry.
+            if runtimeOffset == 0 { return skipsZeroValue ? nil : 0 }
             onDiskDylibChainedPointerBaseAddress = slideInfo.value_add
 
         case .v3:
-            let rawValue: UInt64 = fileHandle.read(offset: offset)
-            guard !skipsZeroValue || rawValue != 0 else { return nil }
+            guard let unslidLoadAddress = mainCacheUnslidLoadAddress else { return nil }
             let _fixup = DyldChainedFixupPointerInfo.ARM64E(rawValue: rawValue)
             let fixup: DyldChainedFixupPointerInfo = .arm64e(_fixup)
             let pointer: DyldChainedFixupPointer = .init(
-                offset: Int(offset),
+                offset: fileOffset,
                 fixupInfo: fixup
             )
             guard let _runtimeOffset = pointer.rebaseTargetRuntimeOffset(
@@ -164,22 +174,24 @@ extension _DyldCacheFileRepresentable {
             onDiskDylibChainedPointerBaseAddress = unslidLoadAddress
 
         case let .v4(slideInfo):
-            let rawValue: UInt32 = fileHandle.read(offset: offset)
-            guard !skipsZeroValue || rawValue != 0 else { return nil }
-            let deltaMask: UInt64 = 0x00000000C0000000
-            let valueMask: UInt64 = ~deltaMask
-            runtimeOffset = numericCast(rawValue) & valueMask
+            runtimeOffset = rawValue & ~slideInfo.delta_mask
+            if runtimeOffset == 0 { return skipsZeroValue ? nil : 0 }
+            // v4 chains can also carry small positive and negative integers.
+            // https://github.com/apple-oss-distributions/dyld/blob/4b6558a50e2ec117273396599cee84317da12375/dyld3/SharedCacheRuntime.cpp#L139-L163
+            guard runtimeOffset & 0xFFFF_8000 != 0,
+                  runtimeOffset & 0x3FFF_8000 != 0x3FFF_8000 else {
+                return nil
+            }
             onDiskDylibChainedPointerBaseAddress = slideInfo.value_add
 
         case .v5:
-            let rawValue: UInt64 = fileHandle.read(offset: offset)
-            guard !skipsZeroValue || rawValue != 0 else { return nil }
+            guard let unslidLoadAddress = mainCacheUnslidLoadAddress else { return nil }
             let _fixup = DyldChainedFixupPointerInfo.ARM64ESharedCache(
                 rawValue: rawValue
             )
             let fixup: DyldChainedFixupPointerInfo = .arm64e_shared_cache(_fixup)
             let pointer: DyldChainedFixupPointer = .init(
-                offset: Int(offset),
+                offset: fileOffset,
                 fixupInfo: fixup
             )
             guard let _runtimeOffset = pointer.rebaseTargetRuntimeOffset(
@@ -190,8 +202,7 @@ extension _DyldCacheFileRepresentable {
             onDiskDylibChainedPointerBaseAddress = unslidLoadAddress
         }
 
-        let (address, overflow) = runtimeOffset
-            .addingReportingOverflow(onDiskDylibChainedPointerBaseAddress)
+        let (address, overflow) = runtimeOffset.addingReportingOverflow(onDiskDylibChainedPointerBaseAddress)
         return overflow ? nil : address
     }
 }
@@ -274,9 +285,9 @@ extension _DyldCacheFileRepresentable {
               mainCacheHeader.hasProperty(\.objcOptsSize) else {
             return nil
         }
-        let sharedRegionStart = mainCacheHeader.sharedRegionStart
+        guard let baseAddress = mainCacheUnslidLoadAddress else { return nil }
         guard let offset = fileOffset(
-            of: sharedRegionStart + numericCast(mainCacheHeader.objcOptsOffset)
+            of: baseAddress + numericCast(mainCacheHeader.objcOptsOffset)
         ) else {
             return nil
         }
@@ -319,9 +330,9 @@ extension _DyldCacheFileRepresentable {
               mainCacheHeader.hasProperty(\.swiftOptsSize) else {
             return nil
         }
-        let sharedRegionStart = mainCacheHeader.sharedRegionStart
+        guard let baseAddress = mainCacheUnslidLoadAddress else { return nil }
         guard let offset = fileOffset(
-            of: sharedRegionStart + numericCast(mainCacheHeader.swiftOptsOffset)
+            of: baseAddress + numericCast(mainCacheHeader.swiftOptsOffset)
         ) else {
             return nil
         }
@@ -333,9 +344,9 @@ extension _DyldCacheFileRepresentable {
               mainCacheHeader.hasProperty(\.tproMappingsCount) else {
             return nil
         }
-        let sharedRegionStart = mainCacheHeader.sharedRegionStart
+        guard let baseAddress = mainCacheUnslidLoadAddress else { return nil }
         guard let offset = fileOffset(
-            of: sharedRegionStart + numericCast(mainCacheHeader.tproMappingsOffset)
+            of: baseAddress + numericCast(mainCacheHeader.tproMappingsOffset)
         ) else {
             return nil
         }
@@ -365,9 +376,9 @@ extension _DyldCacheFileRepresentable {
               mainCacheHeader.hasProperty(\.prewarmingDataSize) else {
             return nil
         }
-        let sharedRegionStart = mainCacheHeader.sharedRegionStart
+        guard let baseAddress = mainCacheUnslidLoadAddress else { return nil }
         guard let fileOffset = fileOffset(
-            of: sharedRegionStart + numericCast(mainCacheHeader.prewarmingDataOffset)
+            of: baseAddress + numericCast(mainCacheHeader.prewarmingDataOffset)
         ) else {
             return nil
         }

@@ -118,7 +118,8 @@ public struct ObjCHeaderInfoRO64: LayoutWrapper, ObjCHeaderInfoROProtocol {
 extension ObjCHeaderInfoRO64 {
     internal func _imageInfo<Cache: _DyldCacheFileRepresentable>(in cache: Cache) -> ObjCImageInfo? {
         let offset = offset + layoutOffset(of: \.info_offset) + numericCast(layout.info_offset)
-        let address = cache.mainCacheHeader.sharedRegionStart + numericCast(offset)
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
+        let address = baseAddress + numericCast(offset)
         guard let fileOffset = cache.fileOffset(of: numericCast(address)) else {
             return nil
         }
@@ -226,7 +227,8 @@ public struct ObjCHeaderInfoRO32: LayoutWrapper, ObjCHeaderInfoROProtocol {
 extension ObjCHeaderInfoRO32 {
     internal func _imageInfo<Cache: _DyldCacheFileRepresentable>(in cache: Cache) -> ObjCImageInfo? {
         let offset = offset + layoutOffset(of: \.info_offset) + numericCast(layout.info_offset)
-        let address = cache.mainCacheHeader.sharedRegionStart + numericCast(offset)
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
+        let address = baseAddress + numericCast(offset)
         guard let fileOffset = cache.fileOffset(of: numericCast(address)) else {
             return nil
         }
@@ -285,7 +287,8 @@ extension ObjCHeaderInfoROProtocol {
         let offset = offset + machOHeaderOffset
         // Check if the cache file contains offset
         // objc header info is exsisted only in main dyld cache
-        let address = cache.mainCacheHeader.sharedRegionStart + numericCast(offset)
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
+        let address = baseAddress + numericCast(offset)
         guard let fileOffset = cache.fileOffset(of: numericCast(address)) else {
             return nil
         }
@@ -310,7 +313,8 @@ extension ObjCHeaderInfoROProtocol {
         }
 
         let offset = offset + machOHeaderOffset
-        let address = cache.mainCacheHeader.sharedRegionStart + numericCast(offset)
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
+        let address = baseAddress + numericCast(offset)
         guard let imageInfo = imageInfos.first(
                 where: {
                     $0.address == address
@@ -325,7 +329,8 @@ extension ObjCHeaderInfoROProtocol {
         in cache: FullDyldCache
     ) -> String? {
         let offset = offset + machOHeaderOffset
-        let address = cache.mainCacheHeader.sharedRegionStart + numericCast(offset)
+        guard let baseAddress = cache.mainCacheUnslidLoadAddress else { return nil }
+        let address = baseAddress + numericCast(offset)
         guard let imageInfos = cache.imageInfos,
               let imageInfo = imageInfos.first(
                 where: {

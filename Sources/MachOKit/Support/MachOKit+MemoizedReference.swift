@@ -9,7 +9,7 @@ import os
 #endif
 
 /// A value a `DyldCache`, `FullDyldCache` or `MachOFile` remembers once it
-/// has worked it out — the main cache, the full cache, the symbol cache —
+/// has worked it out — the main cache, the full cache, the load commands —
 /// safe to read and fill from several threads at once.
 ///
 /// The three classes are shared: every image of one cache file reads through
