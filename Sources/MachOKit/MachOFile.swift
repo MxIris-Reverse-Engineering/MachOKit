@@ -511,7 +511,7 @@ extension MachOFile {
         return .init(
             machO: self,
             offset: offset,
-            size: section.size,
+            size: Int(clamping: section.unsignedSize),
             isSwapped: isSwapped
         )
     }
@@ -956,7 +956,7 @@ extension MachOFile {
             let offset = headerStartOffset + section.offset
             let data = try fileHandle.readData(
                 offset: offset,
-                length: section.size
+                length: Int(clamping: section.unsignedSize)
             )
             guard let infoPlist = try? PropertyListSerialization.propertyList(
                 from: data,
@@ -1042,7 +1042,7 @@ extension MachOFile {
             return nil
         }
 
-        let maxFileOffsetToCheck = text.fileOffset &+ Int(
+        let maxFileOffsetToCheck = Int(truncatingIfNeeded: text.unsignedFileOffset) &+ Int(
             truncatingIfNeeded: linkedit.unsignedVirtualMemoryAddress &- text.unsignedVirtualMemoryAddress
         )
         let isWithinFileRange: Bool = fileHandle.size >= maxFileOffsetToCheck
@@ -1214,7 +1214,10 @@ extension MachOFile {
             let segmentVMAddr = segment.unsignedVirtualMemoryAddress
             if segmentVMAddr <= vmaddr,
                vmaddr - segmentVMAddr < segment.unsignedVirtualMemorySize {
-                return vmaddr - segmentVMAddr + segment.unsignedFileOffset
+                // A damaged `fileoff` can lead past the last offset there is.
+                let (offset, overflow) = segment.unsignedFileOffset
+                    .addingReportingOverflow(vmaddr - segmentVMAddr)
+                return overflow ? nil : offset
             }
             if !isHighHalfAddress,
                vmaddr < segmentVMAddr,

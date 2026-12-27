@@ -39,6 +39,12 @@ extension BuildVersionCommand {
 }
 
 extension BuildVersionCommand {
+    private var numberOfReadableTools: Int {
+        numberOfElements(declared: layout.ntools, commandSize: layout.cmdsize, of: BuildToolVersion.self)
+    }
+}
+
+extension BuildVersionCommand {
     public func tools(
         cmdsStart: UnsafeRawPointer
     ) -> MemorySequence<BuildToolVersion> {
@@ -48,7 +54,7 @@ extension BuildVersionCommand {
             .assumingMemoryBound(to: BuildToolVersion.self)
         return .init(
             basePointer: base,
-            numberOfElements: Int(layout.ntools)
+            numberOfElements: numberOfReadableTools
         )
     }
 }
@@ -61,14 +67,14 @@ extension BuildVersionCommand {
 
         return machO.fileHandle.readDataSequence(
             offset: numericCast(offset),
-            numberOfElements: numericCast(layout.ntools),
+            numberOfElements: numberOfReadableTools,
             swapHandler: { data in
                 guard machO.isSwapped else { return }
                 data.withUnsafeBytes {
                     guard let baseAddress = $0.baseAddress else { return }
                     let ptr = UnsafeMutableRawPointer(mutating: baseAddress)
                         .assumingMemoryBound(to: build_tool_version.self)
-                    swap_build_tool_version(ptr, layout.ntools, NXHostByteOrder())
+                    swap_build_tool_version(ptr, UInt32(numberOfReadableTools), NXHostByteOrder())
                 }
             }
         )

@@ -7,6 +7,7 @@
 //
 
 import Foundation
+internal import FileIO
 internal import FileIOBinary
 
 public protocol SectionProtocol: LayoutWrapper, Sendable {
@@ -188,9 +189,9 @@ extension Section {
         }
         if type == .symbol_stubs {
             guard let stubSize, stubSize > 0 else { return nil }
-            return numericCast(layout.size) / stubSize
+            return Int(clamping: layout.size) / stubSize
         } else {
-            return numericCast(layout.size) / MemoryLayout<UInt32>.size
+            return Int(clamping: layout.size) / MemoryLayout<UInt32>.size
         }
     }
 
@@ -261,9 +262,9 @@ extension Section64 {
         }
         if type == .symbol_stubs {
             guard let stubSize, stubSize > 0 else { return nil }
-            return numericCast(layout.size) / stubSize
+            return Int(clamping: layout.size) / stubSize
         } else {
-            return numericCast(layout.size) / MemoryLayout<UInt64>.size
+            return Int(clamping: layout.size) / MemoryLayout<UInt64>.size
         }
     }
 
@@ -322,7 +323,7 @@ extension SectionProtocol {
             return nil
         }
         let startOffset = machO.headerStartOffset + numericCast(sectionOffset)
-        let tableSize = Int(sectionSize)
+        let tableSize = Int(clamping: sectionSize)
 
         return MachOFile.Strings(
             machO: machO,
@@ -351,8 +352,15 @@ extension SectionProtocol {
         reloff: UInt32,
         nreloc: UInt32
     ) -> DataSequence<Relocation> {
-        machO.fileHandle.readDataSequence(
-            offset: numericCast(machO.headerStartOffset + Int(reloff)),
+        let offset = machO.headerStartOffset + Int(reloff)
+        guard (try? machO.fileHandle.fileSlice(
+            offset: offset,
+            length: Int(nreloc) * MemoryLayout<Relocation>.size
+        )) != nil else {
+            return .init(data: Data(), numberOfElements: 0)
+        }
+        return machO.fileHandle.readDataSequence(
+            offset: numericCast(offset),
             numberOfElements: numericCast(nreloc),
             swapHandler: { data in
                 guard machO.isSwapped else { return }

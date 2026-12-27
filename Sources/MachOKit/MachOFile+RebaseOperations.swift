@@ -28,10 +28,11 @@ extension MachOFile.RebaseOperations {
         rebaseSize: Int
     ) {
         let offset = machO.headerStartOffset + rebaseOffset
-        let data = try! machO.fileHandle.readData(
+        // Empty when a damaged command places the opcodes outside the file.
+        let data = (try? machO.fileHandle.readData(
             offset: offset,
             length: rebaseSize
-        )
+        )) ?? Data()
 
         self.init(
             data: data,

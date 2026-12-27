@@ -165,12 +165,7 @@ extension MachOFile.Symbols64 {
             }
 #endif
 
-            let string = String(
-                cString: stringsSlice.ptr
-                    .advanced(by: numericCast(symbol.n_un.n_strx))
-                    .assumingMemoryBound(to: CChar.self),
-                encoding: .utf8
-            ) ?? ""
+            let string = name(at: numericCast(symbol.n_un.n_strx))
 
             // `n_value` is not always an address: N_ABS symbols carry
             // arbitrary constants. Keep the legacy offset nontrapping even on
@@ -180,6 +175,24 @@ extension MachOFile.Symbols64 {
                 offset: Int(truncatingIfNeeded: symbol.n_value),
                 nlist: Nlist64(layout: symbol)
             )
+        }
+
+        /// The name at `offset` in the string table, or an empty string when
+        /// the table ends before it.
+        ///
+        /// Read straight from the mapping, since enumerating a symbol table
+        /// comes here once per symbol. A name the table ends without closing
+        /// takes the bounded copy that `Symbols64.subscript` uses.
+        private func name(at offset: Int) -> String {
+            guard offset < stringsSlice.size else { return "" }
+            let start = stringsSlice.ptr.advanced(by: offset)
+            guard memchr(start, 0, stringsSlice.size - offset) != nil else {
+                return stringsSlice.readString(offset: numericCast(offset)) ?? ""
+            }
+            return String(
+                cString: start.assumingMemoryBound(to: CChar.self),
+                encoding: .utf8
+            ) ?? ""
         }
     }
 }

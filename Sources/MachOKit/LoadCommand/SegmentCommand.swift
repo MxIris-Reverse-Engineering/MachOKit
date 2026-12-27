@@ -230,7 +230,7 @@ extension SegmentCommand {
     public func sections(
         cmdsStart: UnsafeRawPointer
     ) -> MemorySequence<Section> {
-        _sections(cmdsStart: cmdsStart, numberOfElements: Int(layout.nsects))
+        _sections(cmdsStart: cmdsStart, numberOfElements: numberOfReadableSections)
     }
 }
 
@@ -238,7 +238,19 @@ extension SegmentCommand64 {
     public func sections(
         cmdsStart: UnsafeRawPointer
     ) -> MemorySequence<Section64> {
-        _sections(cmdsStart: cmdsStart, numberOfElements: Int(layout.nsects))
+        _sections(cmdsStart: cmdsStart, numberOfElements: numberOfReadableSections)
+    }
+}
+
+extension SegmentCommand {
+    private var numberOfReadableSections: Int {
+        numberOfElements(declared: layout.nsects, commandSize: layout.cmdsize, of: Section.self)
+    }
+}
+
+extension SegmentCommand64 {
+    private var numberOfReadableSections: Int {
+        numberOfElements(declared: layout.nsects, commandSize: layout.cmdsize, of: Section64.self)
     }
 }
 
@@ -272,7 +284,7 @@ extension SegmentCommand {
     ) -> DataSequence<Section> {
         _sections(
             in: machO,
-            numberOfElements: Int(layout.nsects),
+            numberOfElements: numberOfReadableSections,
             swapHandler: swap_section
         )
     }
@@ -284,7 +296,7 @@ extension SegmentCommand64 {
     ) -> DataSequence<Section64> {
         _sections(
             in: machO,
-            numberOfElements: Int(layout.nsects),
+            numberOfElements: numberOfReadableSections,
             swapHandler: swap_section_64
         )
     }

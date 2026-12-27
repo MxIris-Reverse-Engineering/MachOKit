@@ -30,10 +30,11 @@ extension MachOFile.BindOperations {
         let bindOffset = Int(kind.bindOffset(of: info))
         let bindSize = Int(kind.bindSize(of: info))
         let offset = machO.headerStartOffset + bindOffset
-        let data = try! machO.fileHandle.readData(
+        // Empty when a damaged command places the opcodes outside the file.
+        let data = (try? machO.fileHandle.readData(
             offset: offset,
             length: bindSize
-        )
+        )) ?? Data()
         self.init(data: data, bindOffset: bindOffset, bindSize: bindSize)
     }
 }

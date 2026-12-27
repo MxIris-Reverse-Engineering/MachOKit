@@ -29,11 +29,16 @@ extension NoteCommand {
         .init(tuple: layout.data_owner)
     }
 
+    /// The bytes this note describes, or empty data when they are not all in
+    /// the file.
     public func data(in machO: MachOFile) -> Data {
-        try! machO.fileHandle.readData(
-            offset: machO.headerStartOffset + numericCast(layout.offset),
-            length: numericCast(layout.size)
-        )
+        guard let noteOffset = Int(exactly: layout.offset),
+              let length = Int(exactly: layout.size) else {
+            return Data()
+        }
+        let (offset, overflow) = machO.headerStartOffset.addingReportingOverflow(noteOffset)
+        guard !overflow else { return Data() }
+        return (try? machO.fileHandle.readData(offset: offset, length: length)) ?? Data()
     }
 
     public func data(in machO: MachOImage) -> Data {

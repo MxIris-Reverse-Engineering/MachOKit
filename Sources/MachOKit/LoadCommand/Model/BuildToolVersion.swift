@@ -17,7 +17,7 @@ public struct BuildToolVersion: LayoutWrapper, Sendable {
     }
 
     public var tool: Tool? {
-        .init(rawValue: Int32(layout.tool))
+        .init(rawValue: Int32(bitPattern: layout.tool))
     }
 
     public var version: Version {

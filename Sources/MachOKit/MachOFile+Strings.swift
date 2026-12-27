@@ -30,14 +30,17 @@ extension MachOFile.UnicodeStrings {
         size: Int,
         isSwapped: Bool
     ) {
-        let fileSlice = try! machO.fileHandle.fileSlice(
+        // A damaged header can place the table outside the file: it is read as
+        // an empty one.
+        let tableSlice = try? machO.fileHandle.fileSlice(
             offset: offset,
             length: size
         )
+        let fileSlice = try! tableSlice ?? machO.fileHandle.fileSlice(offset: 0, length: 0)
         self.init(
             source: fileSlice,
             offset: offset,
-            size: size,
+            size: fileSlice.size,
             isSwapped: isSwapped
         )
     }
