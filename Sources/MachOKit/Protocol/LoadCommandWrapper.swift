@@ -24,3 +24,17 @@ extension LoadCommandWrapper {
         Layout.swap(&layout)
     }
 }
+
+extension LoadCommandWrapper {
+    /// How many of the `count` elements a command declares behind its layout
+    /// lie within its `commandSize` bytes. A damaged count can exceed what is
+    /// there; reading on would leave the command, and with it the file.
+    func numberOfElements<Element>(
+        declared count: UInt32,
+        commandSize: UInt32,
+        of _: Element.Type
+    ) -> Int {
+        let availableSize = max(0, Int(commandSize) - layoutSize)
+        return min(Int(count), availableSize / MemoryLayout<Element>.size)
+    }
+}

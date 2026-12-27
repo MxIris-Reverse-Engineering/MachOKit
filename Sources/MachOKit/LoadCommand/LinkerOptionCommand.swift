@@ -38,7 +38,7 @@ extension LinkerOptionCommand {
             tableSize: Int(layout.cmdsize) - layoutSize
         ).map(\.string)
 
-        return Array(strings[0..<Int(layout.count)])
+        return Array(strings.prefix(Int(layout.count)))
     }
 
     public func options(in machO: MachOFile) -> [String] {
@@ -55,6 +55,6 @@ extension LinkerOptionCommand {
             isSwapped: machO.isSwapped
         ).map(\.string)
 
-        return Array(strings[0..<Int(layout.count)])
+        return Array(strings.prefix(Int(layout.count)))
     }
 }

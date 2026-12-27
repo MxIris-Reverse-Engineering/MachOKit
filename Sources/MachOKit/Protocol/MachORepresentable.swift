@@ -395,9 +395,11 @@ extension MachORepresentable {
 extension MachORepresentable {
     public var expectedMachOFileSize: Int? {
         guard let segment = segments.max(
-            by: { lhs, rhs in lhs.fileOffset < rhs.fileOffset }
+            by: { lhs, rhs in lhs.unsignedFileOffset < rhs.unsignedFileOffset }
         ) else { return nil }
-        return segment.fileOffset + segment.fileSize
+        let (end, overflow) = segment.unsignedFileOffset
+            .addingReportingOverflow(segment.unsignedFileSize)
+        return overflow ? nil : Int(exactly: end)
     }
 }
 
@@ -850,7 +852,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                     continue
                 }
 
-                let indirectSymbols = indirectSymbols[indirectSymbolIndex ..< indirectSymbolIndex + count]
+                let indirectSymbols = indirectSymbols.dropFirst(indirectSymbolIndex).prefix(count)
                 for (i, indirectSymbol) in indirectSymbols.enumerated() {
                     guard let index = indirectSymbol.index,
                           0 <= index && index < symbols.count else {
@@ -871,10 +873,10 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                       attributes.contains(.self_modifying_code) {
                 guard let indirectSymbolIndex = section.indirectSymbolIndex,
                       let count = section.numberOfIndirectSymbols,
-                      section.size / 5 == count /* reserved2 = 5 */ else {
+                      Int(clamping: section.unsignedSize) / 5 == count /* reserved2 = 5 */ else {
                     continue
                 }
-                let indirectSymbols = indirectSymbols[indirectSymbolIndex ..< indirectSymbolIndex + count]
+                let indirectSymbols = indirectSymbols.dropFirst(indirectSymbolIndex).prefix(count)
                 for (i, indirectSymbol) in indirectSymbols.enumerated() {
                     guard let index = indirectSymbol.index,
                           0 <= index && index < symbols.count else {
@@ -961,7 +963,7 @@ extension MachORepresentable where IndirectSymbols.Index == Int {
                       let count = section.numberOfIndirectSymbols else {
                     continue
                 }
-                let indirectSymbols = indirectSymbols[indirectSymbolIndex ..< indirectSymbolIndex + count]
+                let indirectSymbols = indirectSymbols.dropFirst(indirectSymbolIndex).prefix(count)
                 for (i, indirectSymbol) in indirectSymbols.enumerated() {
                     guard let index = indirectSymbol.index,
                           0 <= index && index < symbols.count else {
