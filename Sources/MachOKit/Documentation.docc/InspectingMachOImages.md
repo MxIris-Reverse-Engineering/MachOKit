@@ -8,6 +8,10 @@ Read Mach-O data from images already loaded in memory with ``MachOImage``.
 current process. This is useful when inspecting images returned by dyld runtime
 APIs or when analyzing the process state at runtime.
 
+``MachOLoaded`` is another name of the same type, and the one to use in new
+code: an image can be in a file as well, and this type is only for one that is
+mapped into memory.
+
 ## Create An Image From A Header Pointer
 
 ```swift

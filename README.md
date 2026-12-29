@@ -26,6 +26,7 @@ In addition to file reading, parsing of images in memory by `_dyld_get_image_hea
 ### Load from memory
 
 For reading from memory, use the `MachOImage` structure.
+`MachOLoaded` is another name of the same type, and the one to use in new code.
 
 It can be initialized by using the Mach-O Header pointer obtained by `_dyld_get_image_header`.
 

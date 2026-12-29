@@ -8,6 +8,7 @@ MachOKit has two primary entry points:
 
 - ``MachOFile`` reads a Mach-O image from file data.
 - ``MachOImage`` reads a Mach-O image from a loaded Mach-O header pointer.
+  ``MachOLoaded`` is another name of it, and the one to use in new code.
 
 Both types conform to ``MachORepresentable``, so common operations such as
 reading load commands, segments, sections, symbols, binds, rebases, and exports

@@ -31,6 +31,7 @@ For Unix archive (`.a`) support, use the separate `MachOArchiveKit` product.
 - ``loadFromFile(url:)``
 - ``MachOFile``
 - ``MachOImage``
+- ``MachOLoaded``
 
 ### Shared Concepts
 
