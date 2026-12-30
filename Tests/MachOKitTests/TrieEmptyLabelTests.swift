@@ -56,9 +56,8 @@ final class TrieEmptyLabelTests: XCTestCase {
         let trie = fileTrie(emptyLabelFirst)
         XCTAssertEqual(trie.search(by: "_f")?.offset, 0x10)
         XCTAssertEqual(trie.search(by: "_f_x")?.offset, 0x20)
-        // Which names are found; a first node with content is returned twice for now
-        XCTAssertEqual(Set(trie.search(byKeyPrefix: "_f_").map(\.name)), ["_f_x"])
-        XCTAssertEqual(Set(trie.search(byKeyPrefix: "_f").map(\.name)), ["_f", "_f_x"])
+        XCTAssertEqual(trie.search(byKeyPrefix: "_f_").map(\.name), ["_f_x"])
+        XCTAssertEqual(trie.search(byKeyPrefix: "_f").map(\.name), ["_f", "_f_x"])
     }
 
     func testANameTheTrieDoesNotHaveIsNotFound() {
