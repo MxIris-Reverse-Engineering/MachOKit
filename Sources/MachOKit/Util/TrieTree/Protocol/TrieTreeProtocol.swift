@@ -166,7 +166,7 @@ extension TrieTreeProtocol {
         var visited: Set<Int> = [0]
 
         while true {
-            guard let child = current?.children.first(
+            guard let child = current?.children.firstPreferringLabeled(
                 where: { child in
                     key.starts(with: currentLabel + child.label)
                 }
@@ -176,10 +176,8 @@ extension TrieTreeProtocol {
             currentLabel += child.label
             current = element(atOffset: offset)
 
-            if key == currentLabel {
-                guard let content = current?.content else {
-                    return nil
-                }
+            // Without content the name may still go on in a child with an empty label
+            if key == currentLabel, let content = current?.content {
                 return (offset, content)
             }
         }
@@ -198,7 +196,7 @@ extension TrieTreeProtocol {
         var visited: Set<Int> = [0]
 
         while true {
-            guard let child = current?.children.first(
+            guard let child = current?.children.firstPreferringLabeled(
                 where: { child in
                     let label = currentLabel + child.label
                     return prefix.starts(with: label) || label.starts(with: prefix)
@@ -227,5 +225,19 @@ extension TrieTreeProtocol {
             }
         }
         return []
+    }
+}
+
+extension Sequence {
+    /// The first child that satisfies `predicate`, one with an empty label only if no other does.
+    ///
+    /// An old ld writes a name that other names begin with as a child with an empty label.
+    /// Such a label matches every name that got to its parent, so it must not be taken
+    /// while a sibling matches more of the name.
+    fileprivate func firstPreferringLabeled<Content>(
+        where predicate: (Element) -> Bool
+    ) -> Element? where Element == TrieNode<Content>.Child {
+        first(where: { !$0.label.isEmpty && predicate($0) })
+            ?? first(where: { $0.label.isEmpty && predicate($0) })
     }
 }
